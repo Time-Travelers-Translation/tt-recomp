@@ -5,8 +5,9 @@ name: Slim LLVM toolchain
 # and PGO. A toolchain-* tag publishes both archives as a prerelease of this repository; their SHA-256 values go into
 # profiles/tt/launcher/toolchain.lock, and the package workflow downloads only what that file pins.
 #
-# linux-train builds an IR-instrumented compiler and compiles the PSPRecomp framework, psp_recomp and the TT host with
-# it (no game code: profiles/tt/generated/ stays empty); linux builds both architectures with the merged profile.
+# linux-instrument builds an IR-instrumented compiler, linux-train compiles the PSPRecomp framework, psp_recomp and the
+# TT host with it (no game code: profiles/tt/generated/ stays empty), and linux builds both architectures with the
+# merged profile.
 # aarch64 reuses the x86_64 profile (front end and optimizer dominate the compile time and are the same code).
 #
 # Windows bundles llvm-mingw (pinned release) and macOS uses the Command Line Tools' clang, so neither is built here.
@@ -23,27 +24,24 @@ env:
   LLVM_VERSION: 22.1.8
 
 jobs:
-  linux-train:
-    name: Linux profile (x86_64)
-    # The training build links the TT host against the prebuilt Dawn package, which needs glibc 2.38 and GCC 13's
-    # libstdc++ (__isoc23_strtol, std::string::_M_replace_cold); Ubuntu 22.04 has glibc 2.35 and GCC 12, so linking
-    # tt_gpu_probe failed there (run 47535197311). The release toolchains below still build on 22.04 so they run on
-    # glibc 2.35; the profile only records which code paths the compiler takes.
-    runs-on: ubuntu-24.04
+  # The instrumented compiler is built by the same host compiler as the release builds below (Ubuntu 22.04, clang 14).
+  # With LLVM_BUILD_INSTRUMENTED=IR the host compiler instruments it, so the .profraw files come from clang 14's
+  # profile runtime, and only a clang 14 llvm-profdata writes a profile that the release build's clang 14 can read: run
+  # 47544274299 merged with Ubuntu 24.04's llvm-profdata 18, and clang 14 refused the result ("unsupported
+  # instrumentation profile format version").
+  linux-instrument:
+    name: Linux instrumented compiler (x86_64)
+    runs-on: ubuntu-22.04
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      # The host compiler, plus what the training build of SDL3 (TT host) needs.
-      - name: Install dependencies
+      - name: Install the host compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm ninja-build cmake xz-utils unzip build-essential git pkg-config \
-            libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
-            libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev \
-            libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev libwayland-dev libdecor-0-dev
+          sudo apt-get install -y clang lld llvm ninja-build cmake xz-utils
 
       - name: Fetch LLVM sources
         run: bash profiles/tt/launcher/fetch-llvm-source.sh "$RUNNER_TEMP/llvm-project"
@@ -52,13 +50,48 @@ jobs:
         run: |
           bash profiles/tt/launcher/build-slim-llvm.sh --source "$RUNNER_TEMP/llvm-project" --arch x86_64 \
             --instrumented --profile-dir "$RUNNER_TEMP/profiles" --build-dir "$RUNNER_TEMP/build" \
-            --output "$RUNNER_TEMP/slim-llvm-instrumented.tar.xz"
+            --output dist/slim-llvm-instrumented.tar.xz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: slim-llvm-instrumented.tar.xz
+          path: dist/slim-llvm-instrumented.tar.xz
+          if-no-files-found: error
+          archive: false
+
+  linux-train:
+    name: Linux profile (x86_64)
+    needs: linux-instrument
+    # The training build links the TT host against the prebuilt Dawn package, which needs glibc 2.38 and GCC 13's
+    # libstdc++ (__isoc23_strtol, std::string::_M_replace_cold); Ubuntu 22.04 has glibc 2.35 and GCC 12, so linking
+    # tt_gpu_probe failed there (run 47535197311). The instrumented compiler from 22.04 runs here unchanged, and
+    # llvm-14 (universe) supplies the llvm-profdata that matches its profile runtime and the release build's clang.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # llvm-14 for the merge, the system clang and lld as before, and what the training build of SDL3 (TT host) needs.
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm llvm-14 ninja-build cmake xz-utils unzip build-essential git pkg-config \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev libwayland-dev libdecor-0-dev
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: slim-llvm-instrumented.tar.xz
+          path: instrumented
 
       - name: Train
         timeout-minutes: 90
         run: |
-          bash profiles/tt/launcher/train-slim-llvm-profile.sh --archive "$RUNNER_TEMP/slim-llvm-instrumented.tar.xz" \
-            --profile-dir "$RUNNER_TEMP/profiles" --arch x86_64 --profdata llvm-profdata \
+          bash profiles/tt/launcher/train-slim-llvm-profile.sh --archive instrumented/slim-llvm-instrumented.tar.xz \
+            --profile-dir "$RUNNER_TEMP/profiles" --arch x86_64 --profdata /usr/lib/llvm-14/bin/llvm-profdata \
             --output dist/slim-llvm-linux.profdata
 
       - uses: actions/upload-artifact@v7
@@ -86,7 +119,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # Ubuntu 22.04 here too, so the compiler needs no newer glibc than the AppImage setup itself.
+      # Ubuntu 22.04 here too, so the compiler needs no newer glibc than the AppImage setup itself; its clang 14 reads the
+      # profile linux-train merged with llvm-profdata 14.
       - name: Install the host compiler
         run: |
           sudo apt-get update
