@@ -1,0 +1,9 @@
+// Windows resource script for TTNative (configured by CMake into the build directory).
+//
+// The lowest numeric icon id in an executable is the one Explorer, the task bar and Alt-Tab pick up, so the
+// application icon is id 1. The build makes it from the game's PSP_GAME/ICON0.PNG (tools/make_icon_main.cpp) and only
+// uses this script when that file exists.
+
+#define TTNATIVE_ICON 1
+
+TTNATIVE_ICON ICON "@TT_APP_ICON@"

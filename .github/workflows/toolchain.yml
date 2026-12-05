@@ -1,0 +1,159 @@
+name: Slim LLVM toolchain
+
+# Builds the compiler of the Linux setups from llvmorg-22.1.8 (profiles/tt/launcher/build-slim-llvm.sh): each archive
+# targets one architecture, links clang, lld and the archiver tools into one executable and is optimized with ThinLTO
+# and PGO. A toolchain-* tag publishes both archives as a prerelease of this repository; their SHA-256 values go into
+# profiles/tt/launcher/toolchain.lock, and the package workflow downloads only what that file pins.
+#
+# linux-train builds an IR-instrumented compiler and compiles the PSPRecomp framework, psp_recomp and the TT host with
+# it (no game code: profiles/tt/generated/ stays empty); linux builds both architectures with the merged profile.
+# aarch64 reuses the x86_64 profile (front end and optimizer dominate the compile time and are the same code).
+#
+# Windows bundles llvm-mingw (pinned release) and macOS uses the Command Line Tools' clang, so neither is built here.
+on:
+  push:
+    tags:
+      - 'toolchain-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LLVM_VERSION: 22.1.8
+
+jobs:
+  linux-train:
+    name: Linux profile (x86_64)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The host compiler, plus what the training build of SDL3 (TT host) needs.
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm ninja-build cmake xz-utils unzip build-essential git pkg-config \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev libwayland-dev libdecor-0-dev
+
+      - name: Fetch LLVM sources
+        run: bash profiles/tt/launcher/fetch-llvm-source.sh "$RUNNER_TEMP/llvm-project"
+
+      - name: Build the instrumented compiler
+        run: |
+          bash profiles/tt/launcher/build-slim-llvm.sh --source "$RUNNER_TEMP/llvm-project" --arch x86_64 \
+            --instrumented --profile-dir "$RUNNER_TEMP/profiles" --build-dir "$RUNNER_TEMP/build" \
+            --output "$RUNNER_TEMP/slim-llvm-instrumented.tar.xz"
+
+      - name: Train
+        timeout-minutes: 90
+        run: |
+          bash profiles/tt/launcher/train-slim-llvm-profile.sh --archive "$RUNNER_TEMP/slim-llvm-instrumented.tar.xz" \
+            --profile-dir "$RUNNER_TEMP/profiles" --arch x86_64 --profdata llvm-profdata \
+            --output dist/slim-llvm-linux.profdata
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: slim-llvm-linux.profdata
+          path: dist/slim-llvm-linux.profdata
+          if-no-files-found: error
+          archive: false
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    needs: linux-train
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Ubuntu 22.04 here too, so the compiler needs no newer glibc than the AppImage setup itself.
+      - name: Install the host compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm ninja-build cmake xz-utils
+
+      - name: Fetch LLVM sources
+        run: bash profiles/tt/launcher/fetch-llvm-source.sh "$RUNNER_TEMP/llvm-project"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: slim-llvm-linux.profdata
+          path: profile
+
+      - name: Build
+        run: |
+          bash profiles/tt/launcher/build-slim-llvm.sh --source "$RUNNER_TEMP/llvm-project" --arch ${{ matrix.arch }} \
+            --profile profile/slim-llvm-linux.profdata --build-dir "$RUNNER_TEMP/build" \
+            --output "dist/slim-llvm-$LLVM_VERSION-linux-${{ matrix.arch }}.tar.xz"
+
+      # The archive must compile and link a C++ program on its own (system libstdc++ and crt files).
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/smoke"
+          tar -C "$RUNNER_TEMP/smoke" -xJf "dist/slim-llvm-$LLVM_VERSION-linux-${{ matrix.arch }}.tar.xz"
+          root=$(find "$RUNNER_TEMP/smoke" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          cat > "$RUNNER_TEMP/smoke.cpp" <<'CPP'
+          #include <iostream>
+          #include <numeric>
+          #include <string>
+          int main() { std::string word = "slim"; std::cout << word.size() + std::gcd(12, 18) << '\n'; }
+          CPP
+          "$root/bin/clang++" -std=c++20 -O2 -fuse-ld=lld "$RUNNER_TEMP/smoke.cpp" -o "$RUNNER_TEMP/smoke-test"
+          [[ "$("$RUNNER_TEMP/smoke-test")" == 10 ]] || { echo "::error::the toolchain built a wrong program"; exit 1; }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: slim-llvm-${{ env.LLVM_VERSION }}-linux-${{ matrix.arch }}.tar.xz
+          path: dist/slim-llvm-${{ env.LLVM_VERSION }}-linux-${{ matrix.arch }}.tar.xz
+          if-no-files-found: error
+          archive: false
+
+  release:
+    name: Publish toolchain release
+    if: startsWith(github.ref, 'refs/tags/toolchain-')
+    needs: linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: profiles/tt/launcher
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: slim-llvm-*-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum slim-llvm-* > SHA256SUMS && cat SHA256SUMS)
+          {
+            echo "Slim LLVM $LLVM_VERSION for the Linux setups of Time Travelers: Recompilation."
+            echo "Copy these digests into profiles/tt/launcher/toolchain.lock:"
+            echo; echo '```'; cat dist/SHA256SUMS; echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+          bash profiles/tt/launcher/publish-release.sh "$TAG" --prerelease --notes-file "$RUNNER_TEMP/notes.md" dist/slim-llvm-* dist/SHA256SUMS

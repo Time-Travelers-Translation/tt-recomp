@@ -1,0 +1,31 @@
+# Pinned downloads of the setup packaging (package.yml, build.yml). One line each: <name> <url> <sha256>.
+# A sha256 of "-" is not pinned yet: the workflow prints the digest it got (and, for the slim LLVM, checks it against
+# the release's SHA256SUMS); pin it here once the download is known good.
+#
+# Slim LLVM 22.1.8: published by toolchain.yml as release toolchain-22.1.8 of this repository.
+slim-llvm-x86_64        https://github.com/{repository}/releases/download/toolchain-22.1.8/slim-llvm-22.1.8-linux-x86_64.tar.xz -
+slim-llvm-aarch64       https://github.com/{repository}/releases/download/toolchain-22.1.8/slim-llvm-22.1.8-linux-aarch64.tar.xz -
+# Windows toolchain and tools.
+llvm-mingw              https://github.com/mstorsjo/llvm-mingw/releases/download/20260616/llvm-mingw-20260616-ucrt-x86_64.zip b9b68a4d276e16fa25802aaba458e4638f64b3884c290aaccdc2d87083b6ca35
+cmake-windows           https://github.com/Kitware/CMake/releases/download/v4.3.3/cmake-4.3.3-windows-x86_64.zip 935ade9e5e8723583c07f44c5592cea2a1c8f65c56ca7e07b34c025c880e0bd6
+ninja-windows           https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip 07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65
+# Linux tools.
+cmake-linux-x86_64      https://github.com/Kitware/CMake/releases/download/v4.3.3/cmake-4.3.3-linux-x86_64.tar.gz 927b2368a946c37269c3a66225ab00544e756459cdd0b5d0da438694fb9ff802
+cmake-linux-aarch64     https://github.com/Kitware/CMake/releases/download/v4.3.3/cmake-4.3.3-linux-aarch64.tar.gz 9ea38356dbd3e32e51029a3e09a0f2f8e117ef4fbcaad7a21ffb36409bbd5cb4
+ninja-linux-x86_64      https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip 5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6
+ninja-linux-aarch64     https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux-aarch64.zip fd2cacc8050a7f12a16a2e48f9e06fca5c14fc4c2bee2babb67b58be17a607fc
+# macOS tools (universal).
+cmake-macos             https://github.com/Kitware/CMake/releases/download/v4.4.3/cmake-4.4.3-macos-universal.tar.gz 0c5d65251c14cc884bfa16bdbed3c263ce5bffe2e21c0d0d00962cb0610464fa
+ninja-macos             https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b
+# Dependencies (the same releases profiles/tt/cmake/TtDependencies.cmake fetches).
+dawn-windows-amd64      https://github.com/encounter/dawn/releases/download/v20260807.225922/dawn-windows-amd64.tar.gz 42a7a295c87b2e8a36312e2f84a5823aac63325e8e1d271bc7ced6f83bfb075f
+dawn-linux-x86_64       https://github.com/encounter/dawn/releases/download/v20260807.225922/dawn-linux-x86_64.tar.gz -
+dawn-linux-aarch64      https://github.com/encounter/dawn/releases/download/v20260807.225922/dawn-linux-aarch64.tar.gz -
+dawn-darwin-arm64       https://github.com/encounter/dawn/releases/download/v20260807.225922/dawn-darwin-arm64.tar.gz -
+dawn-darwin-x86_64      https://github.com/encounter/dawn/releases/download/v20260807.225922/dawn-darwin-x86_64.tar.gz -
+sdl3                    https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.tar.gz 12b34280415ec8418c864408b93d008a20a6530687ee613d60bfbd20411f2785
+ffmpeg-windows          https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n7.1.5-12-g1fdbca85aa-win64-lgpl-shared-7.1.zip 0f376f96fb38554ccefb1b2ae9c7c6a7b351f0e60a372b38262c320e8392c5d0
+ffmpeg-linux-x86_64     https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n7.1.5-12-g1fdbca85aa-linux64-lgpl-shared-7.1.tar.xz -
+ffmpeg-linux-aarch64    https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n7.1.5-12-g1fdbca85aa-linuxarm64-lgpl-shared-7.1.tar.xz -
+ffmpeg-source           https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n7.1.5.tar.gz -
+pspdecrypt              https://github.com/John-K/pspdecrypt/archive/c156627db7634d395c380c0a9589130f603307fc.tar.gz -

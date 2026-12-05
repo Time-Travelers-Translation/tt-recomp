@@ -1,0 +1,27 @@
+[game]
+name = "Time Travelers"
+disc_id = "NPJH-50597"
+version = "1.04"
+region = "NTSC-J"
+module = "smp_rom"
+ram_mb = 32
+load_base = "0x08804000"
+entry = "0x08804068"
+expected_sha256 = "384d090309e3d58fcd1e56c1333ff19e27d0c02f0d8a990b303b596d0af62636"
+
+[input]
+# Decrypted PSP_GAME/SYSDIR/EBOOT.BIN (the workspace's tools/decrypt-eboot.ps1). Not distributed with PSPRecomp.
+executable = "../../../../data/extract/PSP_GAME/SYSDIR/EBOOT.elf"
+game_root = "../../../../data/extract"
+nids_csv = "configs/nids.csv"
+
+[output]
+report_json = "analysis/NPJH50597_report.json"
+generated_dir = "generated"
+generator = "psp_recomp --auto (root, game-neutral), unit span 0x4000 (189 units)"
+
+[policy]
+missing_function = "stop"
+unsupported_instruction = "stop"
+allow_interpreter_fallback = false
+allow_jit_fallback = false

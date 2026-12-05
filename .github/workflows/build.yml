@@ -1,0 +1,184 @@
+name: Build
+
+# Builds what a player's setup builds, minus the game: the PSPRecomp framework, psp_recomp, the TT host and its tests
+# (profiles/tt/generated/ is game-derived and never in the repository, so TTNative itself is skipped), the GPL
+# decryption helpers and the setup. Windows uses the llvm-mingw the setup bundles; Linux and macOS the system clang.
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (llvm-mingw)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v5
+        with:
+          path: downloads
+          key: windows-downloads-${{ hashFiles('profiles/tt/launcher/toolchain.lock') }}
+
+      - name: Fetch the pinned toolchain
+        shell: pwsh
+        run: |
+          foreach ($entry in @(@('llvm-mingw', 'llvm-mingw.zip'), @('cmake-windows', 'cmake.zip'), @('ninja-windows', 'ninja.zip'))) {
+            if (-not (Test-Path "downloads/$($entry[1])")) { ./profiles/tt/launcher/Fetch-Pinned.ps1 $entry[0] "downloads/$($entry[1])" }
+          }
+          foreach ($archive in 'llvm-mingw', 'cmake') {
+            tar -xf "downloads/$archive.zip" -C $env:RUNNER_TEMP
+          }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/ninja" | Out-Null
+          tar -xf downloads/ninja.zip -C "$env:RUNNER_TEMP/ninja"
+          $llvm = (Get-ChildItem $env:RUNNER_TEMP -Directory -Filter 'llvm-mingw-*').FullName
+          $cmake = (Get-ChildItem $env:RUNNER_TEMP -Directory -Filter 'cmake-*').FullName
+          "$llvm/bin", "$cmake/bin", "$env:RUNNER_TEMP/ninja" | Add-Content $env:GITHUB_PATH
+
+      - name: Configure (TT profile, no corpus)
+        shell: pwsh
+        run: |
+          cmake -G Ninja -S . -B out/ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ `
+            -DPSPRECOMP_PROFILE=tt -DPSPRECOMP_BUILD_TESTS=ON -DPSPRECOMP_BUILD_PROFILE_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build out/ci --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test
+        shell: pwsh
+        run: |
+          ctest --test-dir out/ci --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: GPL decryption helpers
+        shell: pwsh
+        run: |
+          cmake -G Ninja -S profiles/tt/launcher/gpl-tools -B out/gpl-tools -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build out/gpl-tools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & out/gpl-tools/psp_prxdec.exe; if ($LASTEXITCODE -ne 1) { throw 'psp_prxdec: expected the usage exit code 1' }
+          & out/gpl-tools/tt_pgd_decrypt.exe; if ($LASTEXITCODE -ne 1) { throw 'tt_pgd_decrypt: expected the usage exit code 1' }
+          $global:LASTEXITCODE = 0
+
+  linux:
+    name: Linux (clang)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-15 lld-15 ninja-build cmake pkg-config \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev libwayland-dev libdecor-0-dev
+
+      - name: Configure, build and test
+        run: |
+          cmake -G Ninja -S . -B out/ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-15 -DCMAKE_CXX_COMPILER=clang++-15 \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld-15 -DPSPRECOMP_PROFILE=tt -DPSPRECOMP_BUILD_TESTS=ON -DPSPRECOMP_BUILD_PROFILE_TESTS=ON
+          cmake --build out/ci --parallel "$(nproc)"
+          ctest --test-dir out/ci --output-on-failure --no-tests=error
+
+      - name: GPL decryption helpers
+        run: |
+          cmake -G Ninja -S profiles/tt/launcher/gpl-tools -B out/gpl-tools -DCMAKE_C_COMPILER=clang-15 -DCMAKE_CXX_COMPILER=clang++-15
+          cmake --build out/gpl-tools
+
+  macos:
+    name: macOS (Xcode clang)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: brew install ninja ffmpeg@7
+
+      - name: Configure, build and test
+        run: |
+          cmake -G Ninja -S . -B out/ci -DCMAKE_BUILD_TYPE=Release -DPSPRECOMP_PROFILE=tt \
+            -DPSPRECOMP_BUILD_TESTS=ON -DPSPRECOMP_BUILD_PROFILE_TESTS=ON -DTT_FFMPEG_DIR="$(brew --prefix ffmpeg@7)"
+          cmake --build out/ci --parallel "$(sysctl -n hw.ncpu)"
+          ctest --test-dir out/ci --output-on-failure --no-tests=error
+
+      - name: GPL decryption helpers
+        run: |
+          cmake -G Ninja -S profiles/tt/launcher/gpl-tools -B out/gpl-tools
+          cmake --build out/gpl-tools
+
+  setup:
+    name: Setup (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            rid: win-x64
+          - runner: ubuntu-22.04
+            rid: linux-x64
+          - runner: macos-15
+            rid: osx-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Publish (Native AOT)
+        run: dotnet publish profiles/tt/launcher/TtRecomp.Setup -c Release -r ${{ matrix.rid }} -o out/setup
+
+      - name: Self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          setup=out/setup/tt-recomp-setup
+          [[ -f "$setup.exe" ]] && setup="$setup.exe"
+          "$setup" --version
+          "$setup" self-test
+
+  scripts:
+    name: Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Shell syntax
+        run: |
+          # The workflows run every script through bash, so no executable bit is needed.
+          for script in profiles/tt/launcher/*.sh profiles/tt/launcher/macos/*.sh; do bash -n "$script"; done
+
+      - name: The repository carries no game code
+        run: |
+          if git ls-files | grep -E '^profiles/tt/generated/.*\.(cpp|hpp|h)$|\.(iso|cso|zso|elf|ELF)$|EBOOT\.(BIN|elf)$|TT1MEM\.DNS$'; then
+            echo "::error::game-derived files are committed"
+            exit 1
+          fi

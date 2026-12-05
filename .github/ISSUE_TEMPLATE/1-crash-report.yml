@@ -1,0 +1,75 @@
+name: Crash / freeze report
+description: The game crashed, froze, or stopped with an error.
+title: "[Crash] "
+labels: ["crash"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Crashes are almost impossible to fix without logs, so please fill this in fully.
+        The game writes `TTNative.log` beside `TTNative.exe`; the setup writes `setup.log` in the install folder.
+        Never attach game files, decrypted files, translated sources or save data.
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Before you continue
+      options:
+        - label: I used the latest release, or built from the latest `main`.
+          required: true
+        - label: I searched the existing issues and nobody has reported this yet.
+          required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Version
+      description: Output of `tt-recomp-setup --version`, or of `git rev-parse --short HEAD` for a source build.
+    validations:
+      required: true
+  - type: dropdown
+    id: when
+    attributes:
+      label: When does it happen?
+      options:
+        - During the setup (disc check, decryption)
+        - During the build (translate / configure / compile)
+        - During startup, before the WARNING notice
+        - Notices, logos or title menu
+        - Opening movie or another movie
+        - Story scenes or events
+        - Menus, save or load
+        - Randomly / no clear pattern
+    validations:
+      required: true
+  - type: dropdown
+    id: repro
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Most of the time
+        - Sometimes
+        - Only once so far
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start a new game (はじめから)
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Attach the run log, or paste its last lines.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: GPU, driver, graphics API and Windows version
+      placeholder: "e.g. RTX 3060, driver 560.94, D3D12, Windows 11 24H2"

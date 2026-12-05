@@ -1,0 +1,350 @@
+name: Package setups
+
+# Builds the setups of Time Travelers: Recompilation (profiles/tt/launcher):
+#   tt-recomp-setup.exe                    Windows x64: the Native AOT setup with its payload appended
+#   tt-recomp-setup-x86_64.AppImage        Linux x86_64
+#   tt-recomp-setup-aarch64.AppImage       Linux aarch64
+#   tt-recomp-setup.pkg                    macOS (one app for arm64 and x86_64, installed into /Applications)
+#   tt-recomp-setup-macos.run              macOS, the same setup as one self-extracting shell file
+# and publishes them as a GitHub release when a v* tag is pushed.
+#
+# A payload is the toolchain, CMake, Ninja, the source tree, Dawn, SDL3, FFmpeg and the GPL-3.0 decryption helpers.
+# Game code and game data are never part of it: the setup reads the player's own disc image, decrypts it, generates the
+# C++ with psp_recomp and compiles TTNative on the player's machine. Every download is pinned in
+# profiles/tt/launcher/toolchain.lock.
+on:
+  push:
+    tags:
+      - '*'
+      - '!toolchain-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version (x.y.z); empty = the setup project's <Version>
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PACKAGE_VERSION_INPUT: ${{ inputs.version }}
+  TAG_NAME: ${{ github.ref_name }}
+  SETUP_PROJECT: profiles/tt/launcher/TtRecomp.Setup/TtRecomp.Setup.csproj
+
+jobs:
+  windows:
+    name: Windows (setup exe)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Package version
+        shell: bash
+        run: bash profiles/tt/launcher/package-version.sh >> "$GITHUB_ENV"
+
+      - name: Fetch the pinned downloads
+        shell: pwsh
+        run: |
+          $names = 'llvm-mingw', 'cmake-windows', 'ninja-windows', 'dawn-windows-amd64', 'sdl3', 'ffmpeg-windows', 'pspdecrypt'
+          foreach ($name in $names) {
+            $file = switch -Wildcard ($name) { 'dawn-*' { "$name.tar.gz" } 'sdl3' { 'sdl3.tar.gz' } 'pspdecrypt' { 'pspdecrypt.tar.gz' } default { "$name.zip" } }
+            ./profiles/tt/launcher/Fetch-Pinned.ps1 $name "downloads/$file"
+          }
+          tar -xf downloads/llvm-mingw.zip -C $env:RUNNER_TEMP
+          $llvm = (Get-ChildItem $env:RUNNER_TEMP -Directory -Filter 'llvm-mingw-*').FullName
+          tar -xf downloads/cmake-windows.zip -C $env:RUNNER_TEMP
+          $cmake = (Get-ChildItem $env:RUNNER_TEMP -Directory -Filter 'cmake-*').FullName
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/ninja", "$env:RUNNER_TEMP/pspdecrypt" | Out-Null
+          tar -xf downloads/ninja-windows.zip -C "$env:RUNNER_TEMP/ninja"
+          tar -xf downloads/pspdecrypt.tar.gz -C "$env:RUNNER_TEMP/pspdecrypt" --strip-components=1
+          "$llvm/bin", "$cmake/bin", "$env:RUNNER_TEMP/ninja" | Add-Content $env:GITHUB_PATH
+
+      # Built with the toolchain the setup ships and linked statically (no libc++ DLLs beside them).
+      - name: Build the GPL decryption helpers
+        shell: pwsh
+        run: |
+          cmake -G Ninja -S profiles/tt/launcher/gpl-tools -B out/gpl-tools -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ "-DFETCHCONTENT_SOURCE_DIR_PSPDECRYPT=$env:RUNNER_TEMP/pspdecrypt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build out/gpl-tools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish the setup (Native AOT)
+        shell: pwsh
+        run: |
+          dotnet publish $env:SETUP_PROJECT -c Release -r win-x64 -o out/setup "-p:Version=$env:PACKAGE_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build tt-recomp-setup.exe
+        shell: pwsh
+        run: |
+          ./profiles/tt/launcher/build-windows-setup.ps1 -LlvmMingw downloads/llvm-mingw.zip -CMake downloads/cmake-windows.zip `
+            -Ninja downloads/ninja-windows.zip -Dawn downloads/dawn-windows-amd64.tar.gz -Sdl3 downloads/sdl3.tar.gz `
+            -FFmpeg downloads/ffmpeg-windows.zip -GplToolsBin out/gpl-tools -PspdecryptSource "$env:RUNNER_TEMP/pspdecrypt" `
+            -Setup out/setup/tt-recomp-setup.exe -Output dist/tt-recomp-setup.exe -Work "$env:RUNNER_TEMP/stage"
+
+      - name: Verify the setup
+        shell: pwsh
+        run: |
+          $actual = ((& dist/tt-recomp-setup.exe --version) -join '').Trim()
+          if ($actual -ne "tt-recomp-setup $env:PACKAGE_VERSION") { throw "version: $actual (expected $env:PACKAGE_VERSION)" }
+          & dist/tt-recomp-setup.exe self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The payload's own toolchain configures the source and builds psp_recomp, as an install would.
+          & dist/tt-recomp-setup.exe test-toolchain "$env:RUNNER_TEMP/toolchain-test" --jobs 4
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP/toolchain-test/setup.log" -Tail 80; exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tt-recomp-setup.exe
+          path: dist/tt-recomp-setup.exe
+          if-no-files-found: error
+          archive: false
+
+  linux:
+    name: Linux (AppImage, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+            rid: linux-x64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+            rid: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Package version
+        run: bash profiles/tt/launcher/package-version.sh >> "$GITHUB_ENV"
+
+      # clang and zlib1g-dev link the Native AOT setup; the rest is what the prebuilt SDL3 needs to build (its X11,
+      # Wayland and audio back ends are loaded at run time on the player's machine).
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang zlib1g-dev cmake ninja-build pkg-config python3 unzip xz-utils \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev libwayland-dev libdecor-0-dev
+
+      - name: Fetch the pinned downloads
+        run: |
+          set -euo pipefail
+          fetch=profiles/tt/launcher/fetch-pinned.sh
+          bash $fetch slim-llvm-${{ matrix.arch }} downloads/slim-llvm.tar.xz
+          bash $fetch cmake-linux-${{ matrix.arch }} downloads/cmake.tar.gz
+          bash $fetch ninja-linux-${{ matrix.arch }} downloads/ninja.zip
+          bash $fetch dawn-linux-${{ matrix.arch }} downloads/dawn.tar.gz
+          bash $fetch sdl3 downloads/sdl3.tar.gz
+          bash $fetch ffmpeg-linux-${{ matrix.arch }} downloads/ffmpeg.tar.xz
+          bash $fetch pspdecrypt downloads/pspdecrypt.tar.gz
+          mkdir -p "$RUNNER_TEMP/llvm" "$RUNNER_TEMP/pspdecrypt"
+          tar -xJf downloads/slim-llvm.tar.xz -C "$RUNNER_TEMP/llvm" --strip-components=1
+          tar -xzf downloads/pspdecrypt.tar.gz -C "$RUNNER_TEMP/pspdecrypt" --strip-components=1
+
+      - name: Build SDL3
+        run: bash profiles/tt/launcher/build-unix-deps.sh --sdl3 downloads/sdl3.tar.gz --prefix "$RUNNER_TEMP/sdl3"
+
+      # Built with the toolchain the setup ships; libstdc++ and libgcc linked in, so they run on any glibc >= 2.35.
+      - name: Build the GPL decryption helpers
+        run: |
+          cmake -G Ninja -S profiles/tt/launcher/gpl-tools -B out/gpl-tools -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$RUNNER_TEMP/llvm/bin/clang" -DCMAKE_CXX_COMPILER="$RUNNER_TEMP/llvm/bin/clang++" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -static-libstdc++ -static-libgcc" \
+            -DFETCHCONTENT_SOURCE_DIR_PSPDECRYPT="$RUNNER_TEMP/pspdecrypt"
+          cmake --build out/gpl-tools
+
+      - name: Publish the setup (Native AOT)
+        run: dotnet publish "$SETUP_PROJECT" -c Release -r ${{ matrix.rid }} -o out/setup "-p:Version=$PACKAGE_VERSION"
+
+      - name: Build the AppImage
+        run: |
+          set -euo pipefail
+          bash profiles/tt/launcher/stage-unix-payload.sh --packer out/setup/tt-recomp-setup \
+            --output "$RUNNER_TEMP/payload.tar.br" --platform linux --arch ${{ matrix.arch }} \
+            --toolchain downloads/slim-llvm.tar.xz --cmake downloads/cmake.tar.gz --ninja downloads/ninja.zip \
+            --dawn downloads/dawn.tar.gz --sdl3-prefix "$RUNNER_TEMP/sdl3" --ffmpeg downloads/ffmpeg.tar.xz \
+            --gpl-tools-bin out/gpl-tools --pspdecrypt-source "$RUNNER_TEMP/pspdecrypt" --work "$RUNNER_TEMP/stage"
+          bash profiles/tt/launcher/build-appimage.sh --setup out/setup/tt-recomp-setup \
+            --payload "$RUNNER_TEMP/payload.tar.br" --arch ${{ matrix.arch }} \
+            --output dist/tt-recomp-setup-${{ matrix.arch }}.AppImage
+
+      - name: Verify the AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          set -euo pipefail
+          appimage=dist/tt-recomp-setup-${{ matrix.arch }}.AppImage
+          actual=$("$appimage" --version)
+          test "$actual" = "tt-recomp-setup $PACKAGE_VERSION" || { echo "::error::version $actual"; exit 1; }
+          "$appimage" self-test
+          "$appimage" test-toolchain "$RUNNER_TEMP/toolchain-test" --jobs "$(nproc)" || {
+            tail -n 80 "$RUNNER_TEMP/toolchain-test/setup.log"; exit 1; }
+          ldd "$RUNNER_TEMP/toolchain-test/workspace/gpl-tools/bin/psp_prxdec"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tt-recomp-setup-${{ matrix.arch }}.AppImage
+          path: dist/tt-recomp-setup-${{ matrix.arch }}.AppImage
+          if-no-files-found: error
+          archive: false
+
+  macos:
+    name: macOS (pkg and run, arm64 + x86_64)
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Package version
+        run: bash profiles/tt/launcher/package-version.sh >> "$GITHUB_ENV"
+
+      - name: Install build tools
+        run: brew install ninja nasm
+
+      - name: Fetch the pinned downloads
+        run: |
+          set -euo pipefail
+          fetch=profiles/tt/launcher/fetch-pinned.sh
+          bash $fetch cmake-macos downloads/cmake.tar.gz
+          bash $fetch ninja-macos downloads/ninja.zip
+          bash $fetch dawn-darwin-arm64 downloads/dawn-arm64.tar.gz
+          bash $fetch dawn-darwin-x86_64 downloads/dawn-x86_64.tar.gz
+          bash $fetch sdl3 downloads/sdl3.tar.gz
+          bash $fetch ffmpeg-source downloads/ffmpeg-source.tar.gz
+          bash $fetch pspdecrypt downloads/pspdecrypt.tar.gz
+          mkdir -p "$RUNNER_TEMP/pspdecrypt"
+          tar -xzf downloads/pspdecrypt.tar.gz -C "$RUNNER_TEMP/pspdecrypt" --strip-components=1
+
+      - name: Publish the setup (Native AOT, both architectures)
+        run: |
+          for rid in osx-arm64 osx-x64; do
+            dotnet publish "$SETUP_PROJECT" -c Release -r $rid -o "out/setup-$rid" "-p:Version=$PACKAGE_VERSION"
+          done
+
+      - name: Build the payloads
+        run: |
+          set -euo pipefail
+          for arch in arm64 x86_64; do
+            bash profiles/tt/launcher/build-unix-deps.sh --arch $arch --sdl3 downloads/sdl3.tar.gz \
+              --prefix "$RUNNER_TEMP/sdl3-$arch" --ffmpeg-source downloads/ffmpeg-source.tar.gz \
+              --ffmpeg-prefix "$RUNNER_TEMP/ffmpeg-$arch" --build-dir "$RUNNER_TEMP/deps-build-$arch"
+            cmake -G Ninja -S profiles/tt/launcher/gpl-tools -B "out/gpl-tools-$arch" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES=$arch -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+              -DFETCHCONTENT_SOURCE_DIR_PSPDECRYPT="$RUNNER_TEMP/pspdecrypt"
+            cmake --build "out/gpl-tools-$arch"
+            bash profiles/tt/launcher/stage-unix-payload.sh --packer out/setup-osx-arm64/tt-recomp-setup \
+              --output "$RUNNER_TEMP/payload-$arch.tar.br" --platform macos --arch $arch \
+              --cmake downloads/cmake.tar.gz --ninja downloads/ninja.zip --dawn downloads/dawn-$arch.tar.gz \
+              --sdl3-prefix "$RUNNER_TEMP/sdl3-$arch" --ffmpeg "$RUNNER_TEMP/ffmpeg-$arch" \
+              --gpl-tools-bin "out/gpl-tools-$arch" --pspdecrypt-source "$RUNNER_TEMP/pspdecrypt" \
+              --work "$RUNNER_TEMP/stage-$arch"
+          done
+
+      - name: Build the pkg and the run file
+        run: |
+          bash profiles/tt/launcher/macos/build-macos-setup.sh \
+            --setup-arm64 out/setup-osx-arm64/tt-recomp-setup --setup-x86_64 out/setup-osx-x64/tt-recomp-setup \
+            --payload-arm64 "$RUNNER_TEMP/payload-arm64.tar.br" --payload-x86_64 "$RUNNER_TEMP/payload-x86_64.tar.br" \
+            --version "$PACKAGE_VERSION" --pkg dist/tt-recomp-setup.pkg --run dist/tt-recomp-setup-macos.run
+
+      - name: Verify the pkg and the run file
+        run: |
+          set -euo pipefail
+          expanded="$RUNNER_TEMP/pkg-expanded"
+          pkgutil --expand-full dist/tt-recomp-setup.pkg "$expanded"
+          resources="$expanded/Payload/Applications/Time Travelers Recompilation Setup.app/Contents/Resources"
+          lipo "$resources/tt-recomp-setup" -verify_arch arm64 x86_64
+          test "$(/usr/bin/arch -arm64 "$resources/tt-recomp-setup" --version)" = "tt-recomp-setup $PACKAGE_VERSION"
+          /usr/bin/arch -arm64 "$resources/tt-recomp-setup" self-test
+          /usr/bin/arch -x86_64 "$resources/tt-recomp-setup" self-test
+          run=dist/tt-recomp-setup-macos.run
+          test "$("$run" --version)" = "tt-recomp-setup $PACKAGE_VERSION"
+          HOME="$RUNNER_TEMP/run-home" "$run" self-test
+          # The arm64 payload configures the source with the Command Line Tools' clang and builds psp_recomp.
+          /usr/bin/arch -arm64 "$resources/tt-recomp-setup" test-toolchain "$RUNNER_TEMP/toolchain-test" --jobs 3 || {
+            tail -n 80 "$RUNNER_TEMP/toolchain-test/setup.log"; exit 1; }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tt-recomp-setup.pkg
+          path: dist/tt-recomp-setup.pkg
+          if-no-files-found: error
+          archive: false
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tt-recomp-setup-macos.run
+          path: dist/tt-recomp-setup-macos.run
+          if-no-files-found: error
+          archive: false
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The setups report the project's <Version>; a tag that does not match it would publish setups that report
+      # another version.
+      - name: The tag matches the setup version
+        run: |
+          set -euo pipefail
+          version="${TAG_NAME#v}"
+          grep -Fq "<Version>$version</Version>" "$SETUP_PROJECT" || {
+            echo "::error file=$SETUP_PROJECT::<Version> is not $version (tag $TAG_NAME)"; exit 1; }
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -lR artifacts
+          # Gather the five setups into one folder (each must exist and be non-empty), add their digests, publish.
+          mkdir -p release
+          for asset in tt-recomp-setup.exe tt-recomp-setup-x86_64.AppImage tt-recomp-setup-aarch64.AppImage tt-recomp-setup.pkg tt-recomp-setup-macos.run; do
+            src=$(find artifacts -type f -name "$asset" -size +0 -print -quit)
+            [[ -n "$src" ]] || { echo "::error::$asset was not built"; exit 1; }
+            cp "$src" release/
+          done
+          (cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          bash profiles/tt/launcher/publish-release.sh "$TAG_NAME" release/*

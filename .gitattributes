@@ -1,0 +1,11 @@
+# Text files are stored with LF; scripts and workflow files keep LF in every checkout (the Linux and macOS jobs run
+# them directly).
+* text=auto
+*.sh text eol=lf
+*.yml text eol=lf
+*.cmake text eol=lf
+*.bat text eol=crlf
+*.png binary
+*.ico binary
+*.dll binary
+*.lib binary
