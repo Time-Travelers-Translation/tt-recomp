@@ -364,11 +364,16 @@ void apply_timing_key(TtConfiguration &config, const std::string &key,
                       const std::string &value, std::size_t line) {
     if (key == "framerate" || key == "fps" || key == "targetfps") {
         std::uint32_t frame_rate = 0u;
-        if (!parse_u32(value, 30u, 240u, frame_rate) ||
-            (frame_rate != 30u && frame_rate != 60u && frame_rate != 120u &&
-             frame_rate != 200u && frame_rate != 240u)) {
-            warning(config, line, "Timing.FrameRate expects 30, 60, 120, 200 or 240");
+        if (!parse_u32(value, 30u, 240u, frame_rate) || (frame_rate != 30u && frame_rate < 60u)) {
+            warning(config, line, "Timing.FrameRate expects 30 or 60");
             return;
+        }
+        if (frame_rate > 60u) {
+            // Earlier INIs offered 120 / 200 / 240. The game runs at most one frame per 60 Hz vblank: its frame
+            // time and its movie clock count vblanks, so a faster virtual display would speed the game up.
+            warning(config, line, "Timing.FrameRate " + std::to_string(frame_rate) +
+                                  " is above the game's 60 FPS limit; using 60");
+            frame_rate = 60u;
         }
         config.timing.frame_rate = frame_rate;
         return;

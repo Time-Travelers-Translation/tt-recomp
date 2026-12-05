@@ -154,9 +154,9 @@ struct AudioConfiguration {
 };
 
 struct TimingConfiguration {
-    // Native VCS renders every other 59.94 Hz vblank (30 FPS). 60 removes that
-    // skip; 120/240 also raise the virtual display cadence so they are real
-    // game-frame targets rather than duplicated presentation frames.
+    // Game frame rate in the story. 60 (default): the story runs one game frame per 59.94 Hz vblank instead of the
+    // game's own two (see tt_fps_setup in tt_profile.cpp); 30: the game's own pacing everywhere. The game keeps its
+    // speed either way, because it measures its frame time in vblanks.
     std::uint32_t frame_rate{60u};
     bool realtime_speed_diagnostics{false};
     std::uint64_t realtime_speed_interval_vblanks{120u};

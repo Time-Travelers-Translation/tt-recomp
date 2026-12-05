@@ -47,7 +47,7 @@ int main() {
                    << "ExperimentalGpuColorPreview=true\nGeometryDebugColors=true\n"
                    << "DumpGpuFrameVblank=2200\n"
                    << "[Timing]\n"
-                   << "FrameRate=200\n"
+                   << "FrameRate=30\n"
                    << "RealtimeSpeedDiagnostics=true\n"
                    << "RealtimeSpeedIntervalVblanks=90\n"
                    << "[Diagnostics]\n"
@@ -104,7 +104,7 @@ int main() {
                 "custom internal resolution was computed incorrectly");
         require(config.timing.realtime_speed_diagnostics,
                 "timing diagnostics were not parsed");
-        require(config.timing.frame_rate == 200u,
+        require(config.timing.frame_rate == 30u,
                 "Timing.FrameRate was not parsed");
         require(config.timing.realtime_speed_interval_vblanks == 90u,
                 "timing interval was not parsed");
@@ -171,6 +171,25 @@ int main() {
             require(old.warnings.empty() && old.rendering.backend == tt::RenderingBackend::Gpu &&
                         old.rendering.graphics_api == tt::GraphicsApi::D3D12 && old.rendering.gpu_ge,
                     "Backend=DirectX12 / DX12GEColor were not mapped to the GPU renderer on D3D12");
+        }
+
+        // Timing.FrameRate: 60 is the default and the limit; the 120 / 200 / 240 of earlier INIs read as 60 with a
+        // warning, anything else below 60 except 30 is rejected.
+        {
+            const std::filesystem::path timing = root / "Timing.ini";
+            const auto load_rate = [&](const char *value) {
+                {
+                    std::ofstream output(timing, std::ios::trunc);
+                    output << "[Timing]\nFrameRate=" << value << "\n";
+                }
+                return tt::load_tt_configuration(timing);
+            };
+            const tt::TtConfiguration sixty = load_rate("60");
+            require(sixty.warnings.empty() && sixty.timing.frame_rate == 60u, "FrameRate=60 was not parsed");
+            const tt::TtConfiguration fast = load_rate("240");
+            require(fast.warnings.size() == 1u && fast.timing.frame_rate == 60u, "FrameRate=240 was not mapped to 60");
+            const tt::TtConfiguration odd = load_rate("45");
+            require(odd.warnings.size() == 1u && odd.timing.frame_rate == 60u, "FrameRate=45 was not rejected");
         }
 
         // save_ini_value: the F10 overlay writes its choices back without disturbing the rest of the file.
