@@ -5,10 +5,10 @@ name: Slim LLVM toolchain
 # and PGO. A toolchain-* tag publishes both archives as a prerelease of this repository; their SHA-256 values go into
 # profiles/tt/launcher/toolchain.lock, and the package workflow downloads only what that file pins.
 #
-# linux-instrument builds an IR-instrumented compiler, linux-train compiles the PSPRecomp framework, psp_recomp and the
-# TT host with it (no game code: profiles/tt/generated/ stays empty), and linux builds both architectures with the
-# merged profile.
-# aarch64 reuses the x86_64 profile (front end and optimizer dominate the compile time and are the same code).
+# linux-train builds an IR-instrumented compiler on x86_64 and compiles the PSPRecomp framework, psp_recomp and the TT
+# host with it (no game code: profiles/tt/generated/ stays empty), and linux builds both architectures with that merged
+# profile. Split in two so each job stays under the 6-hour limit. aarch64 reuses the x86_64 profile (front end and
+# optimizer dominate the compile time and are the same code).
 #
 # Windows bundles llvm-mingw (pinned release) and macOS uses the Command Line Tools' clang, so neither is built here.
 on:
@@ -24,13 +24,14 @@ env:
   LLVM_VERSION: 22.1.8
 
 jobs:
-  # The instrumented compiler is built by the same host compiler as the release builds below (Ubuntu 22.04, clang 14).
-  # With LLVM_BUILD_INSTRUMENTED=IR the host compiler instruments it, so the .profraw files come from clang 14's
-  # profile runtime, and only a clang 14 llvm-profdata writes a profile that the release build's clang 14 can read: run
-  # 47544274299 merged with Ubuntu 24.04's llvm-profdata 18, and clang 14 refused the result ("unsupported
-  # instrumentation profile format version").
-  linux-instrument:
-    name: Linux instrumented compiler (x86_64)
+  # Everything runs on Ubuntu 22.04 with its clang 14, the host compiler of the release builds below. With
+  # LLVM_BUILD_INSTRUMENTED=IR the host compiler instruments the compiler, so the .profraw files come from clang 14's
+  # profile runtime and only clang 14's llvm-profdata writes a profile the release build's clang 14 can read (run
+  # 47544274299 merged with llvm-profdata 18 and clang 14 refused it: "unsupported instrumentation profile format
+  # version"). The training compiles the TT host but does not link it against the prebuilt Dawn package, which needs
+  # glibc 2.38 to link (run 47535197311): see train-slim-llvm-profile.sh.
+  linux-train:
+    name: Linux profile (x86_64)
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     steps:
@@ -38,10 +39,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the host compiler
+      # The host compiler (clang/lld/llvm-profdata 14), plus what the training build of SDL3 (TT host) needs.
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm ninja-build cmake xz-utils
+          sudo apt-get install -y clang lld llvm ninja-build cmake xz-utils unzip build-essential git pkg-config \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev libwayland-dev libdecor-0-dev
 
       - name: Fetch LLVM sources
         run: bash profiles/tt/launcher/fetch-llvm-source.sh "$RUNNER_TEMP/llvm-project"
@@ -50,48 +55,14 @@ jobs:
         run: |
           bash profiles/tt/launcher/build-slim-llvm.sh --source "$RUNNER_TEMP/llvm-project" --arch x86_64 \
             --instrumented --profile-dir "$RUNNER_TEMP/profiles" --build-dir "$RUNNER_TEMP/build" \
-            --output dist/slim-llvm-instrumented.tar.xz
+            --output "$RUNNER_TEMP/slim-llvm-instrumented.tar.xz"
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: slim-llvm-instrumented.tar.xz
-          path: dist/slim-llvm-instrumented.tar.xz
-          if-no-files-found: error
-          archive: false
-
-  linux-train:
-    name: Linux profile (x86_64)
-    needs: linux-instrument
-    # The training build links the TT host against the prebuilt Dawn package, which needs glibc 2.38 and GCC 13's
-    # libstdc++ (__isoc23_strtol, std::string::_M_replace_cold); Ubuntu 22.04 has glibc 2.35 and GCC 12, so linking
-    # tt_gpu_probe failed there (run 47535197311). The instrumented compiler from 22.04 runs here unchanged, and
-    # llvm-14 (universe) supplies the llvm-profdata that matches its profile runtime and the release build's clang.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      # llvm-14 for the merge, the system clang and lld as before, and what the training build of SDL3 (TT host) needs.
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm llvm-14 ninja-build cmake xz-utils unzip build-essential git pkg-config \
-            libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
-            libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev \
-            libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev libwayland-dev libdecor-0-dev
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: slim-llvm-instrumented.tar.xz
-          path: instrumented
-
+      # A hang fails here instead of using up the job's 6 hours.
       - name: Train
         timeout-minutes: 90
         run: |
-          bash profiles/tt/launcher/train-slim-llvm-profile.sh --archive instrumented/slim-llvm-instrumented.tar.xz \
-            --profile-dir "$RUNNER_TEMP/profiles" --arch x86_64 --profdata /usr/lib/llvm-14/bin/llvm-profdata \
+          bash profiles/tt/launcher/train-slim-llvm-profile.sh --archive "$RUNNER_TEMP/slim-llvm-instrumented.tar.xz" \
+            --profile-dir "$RUNNER_TEMP/profiles" --arch x86_64 --profdata llvm-profdata \
             --output dist/slim-llvm-linux.profdata
 
       - uses: actions/upload-artifact@v7
