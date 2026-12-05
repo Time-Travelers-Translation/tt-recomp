@@ -1086,12 +1086,11 @@ std::uint32_t configured_game_frame_rate() noexcept {
 }
 
 std::uint32_t virtual_display_refresh_hz() noexcept {
-    // The PSP's 60 Hz display. Time Travelers paces itself on vblanks: its frame time is a count of vblanks (60 Hz
-    // ticks) and its Sofdec movie renderer converts vblanks to pictures, so a faster virtual display would only speed
-    // the game up. Timing.FrameRate acts through tt_fps_setup below instead.
+    // The PSP's 60 Hz display. Time Travelers paces itself on vblanks (its pad poll runs at 30 Hz during the boot
+    // screens), and this profile has no frame-limiter patch, so a faster virtual display would only speed the game up.
+    // Timing.FrameRate is read but does not change the guest clock until such a patch exists.
     return 60u;
 }
-
 
 std::uint64_t virtual_vblank_period_us() noexcept {
     // Preserve the port's existing 59.94 Hz PSP period exactly at 30/60.
@@ -1418,71 +1417,6 @@ struct ControllerState {
 };
 ControllerState controller_state{};
 std::uint64_t display_vblank_index{};
-
-// Time Travelers frame rate (Timing.FrameRate).
-//
-// The lxp engine runs at a rate chosen per game loop: tt1CEnv::FPS_Setup(env, mode) (0x089DEBC8, the native behind
-// the Lua binding 0x088E09F4) stores N = min(max(mode, base), 6) in env+0x1C18, base being env+0x1C14 (1 for the whole
-// game). N is the number of vblanks per game frame: LXP_FPS_60 = 1, LXP_FPS_30 = 2, LXP_FPS_20 = 3. The wait
-// (lxpCEnvLib::vfunc_26, 0x089DEE04) waits until N vblanks have passed since the last frame, and the update
-// (tt1CEnv::vfunc_24) measures the frame time as clamp(elapsed vblanks, N, 4N) / base in 60 Hz ticks (env+0x2514).
-// Movers, motions, the event clock (CEventFunction::Update adds ticks / 60 s) and the text timers all consume that
-// time, so the story keeps its speed at any N. The game asks for LXP_FPS_30 in every loop's init (logo, title, story
-// TtsMain, TT-Phone, ...), from the event state machine (0x08901D78) and in the Lua menus (0x08950FA0, restored on
-// close at 0x08950F14), and for LXP_FPS_20 in the time-chart menu (0x08938838).
-//
-// Not every loop is time-based: the logo loop (WARNING / CAUTION / logos) counts frames, and its WARNING notice
-// lasted ~240 vblanks at N = 1 against ~456 at N = 2. So Timing.FrameRate = 60 answers LXP_FPS_60 only to the story's
-// own requests -- the TtsMain init and the event state machine (return addresses below) -- and to a Lua menu
-// (tt1CMenuLuaBase load step, 0x08950FA0) that opens while the game already runs at one vblank per frame, i.e. over
-// the story (main menu, beginner's guide). Lua menus get the frame time like the event scripts (their Update adds
-// ticks * 0.5 to the script's frame count), and on close the menu restores the rate it found. The logo, title,
-// save / load, TT-Phone and time-chart loops keep the rate they ask for. Timing.FrameRate = 30 keeps the game's own
-// choice everywhere. PSPRECOMP_FPS_SCOPE=all answers every request for a slower mode with LXP_FPS_60 (for tests).
-constexpr std::uint32_t kTtFpsSetup = 0x089DEBC8u;
-constexpr std::uint32_t kTtEnvFpsBase = 0x1C14u;
-constexpr std::uint32_t kTtEnvFpsVblanks = 0x1C18u;
-constexpr std::uint32_t kTtEnvFpsSecondsBase = 0x1C1Cu;
-constexpr std::uint32_t kTtEnvFpsRatio = 0x1C20u;
-constexpr std::array<std::uint32_t, 2> kTtStoryFpsCallers{
-    0x088A2328u,  // tt1CLoopTtsMain init: FPS_Setup(env, 2) at 0x088A2320
-    0x08901D80u,  // event state dispatcher FUN_08901a24: FPS_Setup(env, 2) at 0x08901D78
-};
-constexpr std::uint32_t kTtLuaMenuFpsCaller = 0x08950FA8u;  // tt1CMenuLuaBase::vfunc_04: FPS_Setup(env, 2) at 0x08950FA0
-
-std::int32_t tt_requested_fps_mode(std::int32_t mode, std::uint32_t caller, std::int32_t current_vblanks) noexcept {
-    // LXP_FPS_NONE (0) and LXP_FPS_60 (1) already mean "every vblank".
-    if (configured_game_frame_rate() < 60u || mode <= 1) return mode;
-    static const bool all = [] {
-        const char *text = std::getenv("PSPRECOMP_FPS_SCOPE");
-        return text != nullptr && std::strcmp(text, "all") == 0;
-    }();
-    if (all || std::find(kTtStoryFpsCallers.begin(), kTtStoryFpsCallers.end(), caller) != kTtStoryFpsCallers.end())
-        return 1;
-    if (caller == kTtLuaMenuFpsCaller && current_vblanks == 1) return 1;
-    return mode;
-}
-
-void tt_fps_setup(psprecomp::Runtime &runtime, psprecomp::AllegrexContext &ctx) {
-    psprecomp::GuestMemory &memory = runtime.memory();
-    const std::uint32_t env = ctx.gpr[4];
-    const std::int32_t requested = static_cast<std::int32_t>(ctx.gpr[5]);
-    const std::int32_t mode = tt_requested_fps_mode(requested, ctx.gpr[31],
-        static_cast<std::int32_t>(memory.load32(env + kTtEnvFpsVblanks)));
-    const std::int32_t base = static_cast<std::int32_t>(memory.load32(env + kTtEnvFpsBase));
-    const std::int32_t vblanks = std::min(std::max(mode, base), 6);
-    memory.store32(env + kTtEnvFpsVblanks, static_cast<std::uint32_t>(vblanks));
-    // The guest divides with `div`; base is clamped to 1..6 by its only setter (0x089DEC34), so it is never 0.
-    memory.store32(env + kTtEnvFpsSecondsBase, static_cast<std::uint32_t>(base != 0 ? 60 / base : 0));
-    memory.store32(env + kTtEnvFpsRatio, std::bit_cast<std::uint32_t>(
-        static_cast<float>(vblanks) / static_cast<float>(base)));
-    if (std::getenv("PSPRECOMP_FPS_DIAG") != nullptr) {
-        std::cerr << "[fps] vblank=" << display_vblank_index << " FPS_Setup(" << requested << ") from "
-                  << psprecomp::hex32(ctx.gpr[31]) << " -> " << vblanks << " vblank(s) per frame\n";
-    }
-    ctx.set_gpr(2, 1u);
-    ctx.pc = ctx.gpr[31];
-}
 
 // Stage 9 diagnostic guard.  Setting PSPRECOMP_TIME_TICK_DISPATCHES=0 is useful
 // for isolated scheduler/I/O ordering tests, but it deliberately disables the
@@ -4325,15 +4259,9 @@ struct RealtimeSpeedStats {
     std::chrono::steady_clock::time_point host_start{};
     std::uint64_t guest_start{};
     std::uint64_t vblank_start{};
-    std::uint64_t flip_start{};
-    std::uint64_t ge_list_start{};
     bool started{};
 };
 RealtimeSpeedStats realtime_speed_stats;
-// Game frames: sceDisplaySetFrameBuf calls that change the displayed buffer, and sceGeListEnQueue(Head) calls.
-// Reported as game_fps / ge_lists_per_s on the [realtime-speed] line (PSPRECOMP_REALTIME_SPEED_DIAG).
-std::uint64_t display_flip_count{};
-std::uint64_t ge_list_enqueue_count{};
 
 bool realtime_speed_diag_enabled() {
     static const bool enabled = std::getenv("PSPRECOMP_REALTIME_SPEED_DIAG") != nullptr;
@@ -4462,58 +4390,6 @@ void dump_gpu_internal_frame_if_requested(std::uint64_t vblank) {
     }
 }
 
-// PSPRECOMP_WATCH=<addr>[:f|:c],... prints guest words for timing checks. Plain and :f entries (u32 / f32) are
-// printed every PSPRECOMP_WATCH_INTERVAL vblanks (default 60) on one [watch] line; :c entries print a [watch-change]
-// line on the vblank their value changes. Example for the frame pacing: 0x08B17BD0 (vblanks per game frame),
-// 0x08B184CC:f (last frame time in 60 Hz ticks), 0x08C23794:f (event clock after New Game), 0x08C237AC:c (its hold).
-void report_memory_watch_if_requested(const psprecomp::GuestMemory &memory) {
-    struct Entry {
-        std::uint32_t address{};
-        char kind{'u'};
-        std::uint32_t last{};
-        bool seen{};
-    };
-    static std::vector<Entry> entries = [] {
-        std::vector<Entry> values;
-        const char *text = std::getenv("PSPRECOMP_WATCH");
-        if (text == nullptr) return values;
-        std::stringstream stream(text);
-        std::string item;
-        while (std::getline(stream, item, ',')) {
-            if (item.empty()) continue;
-            Entry entry{};
-            const std::size_t colon = item.find(':');
-            entry.address = static_cast<std::uint32_t>(std::strtoul(item.substr(0, colon).c_str(), nullptr, 0));
-            if (colon != std::string::npos && colon + 1u < item.size()) entry.kind = item[colon + 1u];
-            if (entry.address != 0u) values.push_back(entry);
-        }
-        return values;
-    }();
-    if (entries.empty()) return;
-    static const std::uint64_t interval = std::max<std::uint64_t>(1u, parse_environment_u64("PSPRECOMP_WATCH_INTERVAL", 60u));
-    const bool sample = display_vblank_index % interval == 0u;
-    std::ostringstream line;
-    line << std::setprecision(6);
-    bool any_sample = false;
-    for (Entry &entry : entries) {
-        if (!memory.contains(entry.address, 4u)) continue;
-        const std::uint32_t value = memory.load32(entry.address);
-        if (entry.kind == 'c') {
-            if (!entry.seen || value != entry.last)
-                std::cerr << "[watch-change] vblank=" << display_vblank_index << ' ' << psprecomp::hex32(entry.address)
-                          << '=' << static_cast<std::int32_t>(value) << '\n';
-        } else if (sample) {
-            line << ' ' << psprecomp::hex32(entry.address) << '=';
-            if (entry.kind == 'f') line << std::bit_cast<float>(value);
-            else line << static_cast<std::int32_t>(value);
-            any_sample = true;
-        }
-        entry.last = value;
-        entry.seen = true;
-    }
-    if (any_sample) std::cerr << "[watch] vblank=" << display_vblank_index << line.str() << '\n';
-}
-
 void report_realtime_speed_if_requested() {
     if (!realtime_speed_diag_enabled()) return;
     const auto now = std::chrono::steady_clock::now();
@@ -4521,8 +4397,6 @@ void report_realtime_speed_if_requested() {
         realtime_speed_stats.host_start = now;
         realtime_speed_stats.guest_start = virtual_time_us;
         realtime_speed_stats.vblank_start = display_vblank_index;
-        realtime_speed_stats.flip_start = display_flip_count;
-        realtime_speed_stats.ge_list_start = ge_list_enqueue_count;
         realtime_speed_stats.started = true;
         return;
     }
@@ -4560,10 +4434,6 @@ void report_realtime_speed_if_requested() {
                << " guest_us_per_vblank=" << sample.guest_us_per_vblank
                << " simulated_vblank_hz=" << sample.simulated_vblank_hz
                << " emulation_speed_percent=" << sample.emulation_speed_percent
-               << " game_fps=" << static_cast<double>(display_flip_count - realtime_speed_stats.flip_start) *
-                                      1'000'000.0 / static_cast<double>(std::max<std::uint64_t>(1u, guest_us))
-               << " ge_lists_per_s=" << static_cast<double>(ge_list_enqueue_count - realtime_speed_stats.ge_list_start) *
-                                      1'000'000.0 / static_cast<double>(std::max<std::uint64_t>(1u, guest_us))
                << " diagnosis=" << diagnosis << "\n";
     const std::string speed_text = speed_line.str();
     std::cerr.write(speed_text.data(), static_cast<std::streamsize>(speed_text.size()));
@@ -4571,8 +4441,6 @@ void report_realtime_speed_if_requested() {
     realtime_speed_stats.host_start = now;
     realtime_speed_stats.guest_start = virtual_time_us;
     realtime_speed_stats.vblank_start = display_vblank_index;
-    realtime_speed_stats.flip_start = display_flip_count;
-    realtime_speed_stats.ge_list_start = ge_list_enqueue_count;
 }
 
 bool frame_time_diag_enabled() {
@@ -5738,33 +5606,6 @@ void apply_skipped_movie_event_warp(psprecomp::Runtime &rt, const psprecomp::All
     skipped_movie_event_warp_seconds = 0.0;
 }
 
-// PSPRECOMP_EVENT_CLOCK_DIAG=1: the event-script clock (controller+0x1C, seconds) and its hold countdown
-// (controller+0x34, frames) as CEventFunction::Update sees them each frame, wherever the controller lives. Prints a
-// line every 60 vblanks, and whenever the controller changes or the hold is set. Used to check that the story keeps
-// its speed at any frame rate: the clock should advance 1.0 s per 59.94 vblanks.
-void report_event_clock_if_requested(psprecomp::Runtime &rt, const psprecomp::AllegrexContext &ctx) {
-    static const bool enabled = std::getenv("PSPRECOMP_EVENT_CLOCK_DIAG") != nullptr;
-    if (!enabled) return;
-    const std::uint32_t sp = ctx.gpr[29];
-    const std::uint32_t controller = ctx.gpr[23];
-    if (!rt.memory().contains(sp, 4u) || rt.memory().load32(sp) != 0x088F7120u ||
-        !rt.memory().contains(controller, 0x38u))
-        return;
-    static std::uint32_t last_controller = 0u;
-    static std::uint32_t last_hold = 0u;
-    static std::uint64_t last_report = 0u;
-    const float clock = std::bit_cast<float>(rt.memory().load32(controller + 0x1Cu));
-    const std::uint32_t hold = rt.memory().load32(controller + 0x34u);
-    const bool changed = controller != last_controller || hold > last_hold;
-    if (changed || display_vblank_index >= last_report + 60u) {
-        std::cerr << "[event-clock] vblank=" << display_vblank_index << " controller=" << psprecomp::hex32(controller)
-                  << " clock=" << clock << " hold=" << hold << (changed ? " (new)" : "") << '\n';
-        last_report = display_vblank_index;
-    }
-    last_controller = controller;
-    last_hold = hold;
-}
-
 void set_event_flag_bits(psprecomp::Runtime &rt, std::int32_t uid, std::uint32_t bits) {
     const auto flag = event_flag_table.flags.find(uid);
     if (flag == event_flag_table.flags.end()) return;
@@ -5896,7 +5737,6 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
     psprecomp::set_runtime_thread_identity(0, "module_start");
     runtime.register_function(0x00000000u, &tt_module_thread_return, "psp_thread_return");
     runtime.register_function(0x00000004u, &tt_interrupt_return, "psp_interrupt_return");
-    runtime.register_function(kTtFpsSetup, &tt_fps_setup, "tt1CEnv::FPS_Setup");
     // Guest-function replacements are bound per title. The VCS profile replaced its sprintf, path hash, codec-module
     // loader and raw-deflate routine at VCS addresses; the host implementations (tt_sprintf, tt_path_hash,
     // tt_load_codec_modules, tt_raw_deflate_fast) stay here and are registered again once the matching
@@ -6933,7 +6773,6 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
     runtime.register_hle("sceSuspendForUser", 0x090CCB3Fu,
         [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
             apply_skipped_movie_event_warp(rt, ctx);
-            report_event_clock_if_requested(rt, ctx);
             set_success(ctx);
         });
 
@@ -7108,12 +6947,10 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
 
     runtime.register_hle("sceGe_user", 0xAB49E76Au,
         [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
-            ++ge_list_enqueue_count;
             enqueue_ge_display_list(rt, ctx, false);
         });
     runtime.register_hle("sceGe_user", 0x1C0D95A6u,
         [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
-            ++ge_list_enqueue_count;
             enqueue_ge_display_list(rt, ctx, true);
         });
     runtime.register_hle("sceGe_user", 0x5FB86AB0u,
@@ -7415,7 +7252,6 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
                 ctx.set_gpr(2, 0x80000107u);
                 return;
             }
-            if (address != display_state.frame_buffer) ++display_flip_count;
             display_state.frame_buffer = address;
             display_state.buffer_width = stride;
             display_state.pixel_format = format;
@@ -7487,7 +7323,6 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
         tt::ge_set_diag_vblank(display_vblank_index);
         tt::audio_output_advance(virtual_time_us);
         report_realtime_speed_if_requested();
-        report_memory_watch_if_requested(rt.memory());
         if (frame_time_diag_enabled()) {
             const auto now = std::chrono::steady_clock::now();
             if (frame_time_stats.started) {

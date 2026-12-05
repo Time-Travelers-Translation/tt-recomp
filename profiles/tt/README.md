@@ -150,7 +150,7 @@ Piece Unlimited Cruise recompilations offer, written independently because their
 resolution 1x-8x, applied live by rebuilding the GPU framebuffer targets), Graphics (Show FPS, upscale filter, aspect
 ratio, integer scaling, the graphics API for the next start), Sound (volume), Close, Quit (asks first). Choices are written back to the INI the run loaded
 (`PSPRECOMP_CONFIG`; `play.bat` points it at `config\TTNative.ini`). The FPS counter (Display.ShowFPS) counts frames
-presented to the window per second; the story runs at 60 (`Timing.FrameRate`, see STATUS.md "60 FPS story"), menus and the title at the game's own 30. The overlay redraws with the game's
+presented to the window per second; Time Travelers' game loop runs at 30. The overlay redraws with the game's
 presents, so it stands still while the game shows no new frame.
 
 ## Graphics and platforms

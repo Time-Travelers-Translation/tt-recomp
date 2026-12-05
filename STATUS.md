@@ -43,9 +43,8 @@ scenes after it; the reference frames of that run are the renderer's regression 
 
 - The YCbCr movie path returns no picture; the PSP utility dialogs (message, save, install) have no UI and answer OK.
 - `shutdown` hangs after `Runtime stopped` with the window open (close the window).
-- The frame rate stops at 60: the virtual display stays at the PSP's 60 Hz, because the game counts its frame time
-  and its movie clock in vblanks. `Timing.FrameRate` = 60 (default) runs the story at one frame per vblank, 30 keeps
-  the game's own pacing; the logo, title, save / load, TT-Phone and Time Travel Chart screens keep their own rate.
+- The virtual display is fixed at the PSP's 60 Hz (`Timing.FrameRate` does not change the guest clock): the game paces
+  itself on vblanks and no Time Travelers frame-limiter patch exists.
 - Dawn on Vulkan differs from D3D12 in 5 of 31 reference frames by 1 to 89 bytes (see "Graphics and platforms" in
   the profile README).
 - CSO v2 (maxcso) images have not been tried with the setup.
@@ -60,12 +59,6 @@ scenes after it; the reference frames of that run are the renderer's regression 
   (114.6 MiB; setup host from the current launcher source, payload source restaged, the rest of the payload unchanged)
   passed `self-test`, installed from the ISO in 3:58, and the installed `TTNative` (no arguments) went through
   New Game → START menu → タイトルに戻る → つづきから → load of slot 01 with the story resuming.
-- Rebuilt 2026-12-05 late with the 60 FPS story: `out/dist/tt-recomp-setup.exe` 0.9.0 (114.7 MiB; setup host
-  unchanged, payload source restaged from the work tree, the rest of the payload unchanged) passed `self-test` and
-  installed from the ISO in 4:12 (`out/install-60fps`). The installed `TTNative` (no arguments, its `TTNative.ini` has
-  `FrameRate=60`) ran New Game with ○ every 150 vblanks and movies skipped: 29.97 game FPS on the title and save
-  screens, 59.94 from the story loop's start (vblank 2,494) at 100 % speed, the New Game event clock (`0x08C23778`)
-  advancing 1.0 s per 60 vblanks, and the story card, narration and 3D running scene on screen by vblank 4,200.
 - CSO v1 and ZSO copies of the ISO give the same `EBOOT.BIN`, `PARAM.SFO` and `TT1MEM.DNS` hashes as the ISO.
 - The workflows have not run on GitHub yet; the Linux and macOS packaging and the slim LLVM exist only as scripts.
 
@@ -78,27 +71,6 @@ scenes after it; the reference frames of that run are the renderer's regression 
   (deterministic; vault `entities/formats/cri-cpk`). A replaced loose file of another size is loaded (WARNING screen
   test). Running the setup again keeps the folders when the disc file is the same. `tt_cpk_folder_tests` covers the
   image layout; `tt-recomp-setup unpack-cpk` makes the folders for a development root.
-
-## 60 FPS story (2026-12-05)
-
-- The lxp engine picks its rate per loop through `tt1CEnv::FPS_Setup` (`0x089DEBC8`): env+0x1C18 = vblanks per game
-  frame (LXP_FPS_60 = 1, LXP_FPS_30 = 2), and the update measures the frame time in 60 Hz ticks from the vblank
-  counter, so movers, motions, the event clock, the event Lua / QTE / choice timers and the text waits keep their speed
-  at any rate. The game asks for 30 everywhere. The host replaces `FPS_Setup` (`tt_fps_setup` in
-  `host/tt_profile.cpp`) and, with `Timing.FrameRate=60`, answers LXP_FPS_60 to the story loop's init (`0x088A2328`),
-  the event state machine (`0x08901D80`) and Lua menus opened over the story (`0x08950FA8`, main menu, beginner's
-  guide). The logo loop counts frames (its WARNING notice took ~240 instead of ~456 vblanks at 60), so it and the
-  other menu loops keep their own rate.
-- Measured on the scripted run (continue from a save, ○ every 150 vblanks, movies skipped, `fast` build):
-  story 59.94 game FPS (flips and GE lists per second) against 29.97; the event clock advances 1.0 s per 60 vblanks
-  at both rates, and the dumped frames at every 150th vblank from 600 to 4,500 show the same moment at 30 and 60. The
-  main menu opened with START slides in over 36 vblanks at 60 and 40 at 30. With the frame limiter off the 3D story
-  runs at 136-145 % of real time at 60 FPS (about 12 ms per 16.7 ms frame).
-- The 31-frame reference run of M7 / M8 was recorded at the game's own pacing: compare it with `Timing.FrameRate=30`.
-- Diagnostics: `PSPRECOMP_FPS_DIAG=1` prints every `FPS_Setup` request and its answer, `PSPRECOMP_EVENT_CLOCK_DIAG=1`
-  the event clock, `PSPRECOMP_REALTIME_SPEED_DIAG=1` now adds `game_fps` / `ge_lists_per_s`, and
-  `PSPRECOMP_WATCH=<addr>[:f|:c],...` prints guest words (`PSPRECOMP_FPS_SCOPE=all` applies 60 FPS to every loop,
-  for tests).
 
 ## Known facts and decisions
 
