@@ -20,11 +20,12 @@ done
 [[ $# -gt 0 ]] || { echo "error: no files to publish" >&2; exit 2; }
 for file in "$@"; do [[ -s "$file" ]] || { echo "error: $file is missing or empty" >&2; exit 1; }; done
 
-existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq .id 2>/dev/null || true)
-if [[ -z "$existing" ]]; then
-  echo "Creating release $tag with $# files"
-  gh release create "$tag" "$@" --repo "$GITHUB_REPOSITORY" --title "$tag" --verify-tag "${notes[@]}" ${extra[@]+"${extra[@]}"}
-else
+# Decide by the exit status: on a 404 gh api still prints the error body to stdout, so a non-empty result does not mean
+# the release exists (run 47564685063 took that body for an id and failed in gh release upload).
+if existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq .id 2>/dev/null); then
   echo "Release $tag exists (id $existing): replacing its assets"
   gh release upload "$tag" "$@" --repo "$GITHUB_REPOSITORY" --clobber
+else
+  echo "Creating release $tag with $# files"
+  gh release create "$tag" "$@" --repo "$GITHUB_REPOSITORY" --title "$tag" --verify-tag "${notes[@]}" ${extra[@]+"${extra[@]}"}
 fi
