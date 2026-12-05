@@ -23,7 +23,8 @@ is asked for again; `TTNative.ini` and the saves are kept).
 
 **Linux.** `tt-recomp-setup-x86_64.AppImage` / `-aarch64.AppImage`, same flow in the terminal (opened for you when
 started from a file manager). The build needs the system's C/C++ runtime headers (`build-essential`); the compiler is
-bundled.
+bundled. The game links against the system's glibc and libstdc++, and the prebuilt Dawn package needs glibc 2.38 and
+GCC 13's libstdc++ or newer (Ubuntu 24.04, Debian 13, Fedora 39 or later); on Ubuntu 22.04 linking `TTNative` fails.
 **macOS.** `tt-recomp-setup.pkg` installs a setup app that runs the same flow in Terminal; `tt-recomp-setup-macos.run`
 is the same as one shell file. The compiler is the Xcode Command Line Tools' clang (`xcode-select --install`).
 

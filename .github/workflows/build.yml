@@ -79,7 +79,7 @@ jobs:
   linux:
     name: Linux (clang)
     # Dawn's webgpu_cpp.h needs clang 16 or newer (C++20 optional typename); Ubuntu 22.04 stops at clang 15. The
-    # players' build uses the bundled clang 22 on 22.04 (toolchain.yml trains it with exactly that build).
+    # prebuilt Dawn package also needs glibc 2.38 and GCC 13's libstdc++ to link, so 22.04 cannot link the TT host.
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

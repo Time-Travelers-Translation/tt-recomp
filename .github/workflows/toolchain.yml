@@ -25,7 +25,11 @@ env:
 jobs:
   linux-train:
     name: Linux profile (x86_64)
-    runs-on: ubuntu-22.04
+    # The training build links the TT host against the prebuilt Dawn package, which needs glibc 2.38 and GCC 13's
+    # libstdc++ (__isoc23_strtol, std::string::_M_replace_cold); Ubuntu 22.04 has glibc 2.35 and GCC 12, so linking
+    # tt_gpu_probe failed there (run 47535197311). The release toolchains below still build on 22.04 so they run on
+    # glibc 2.35; the profile only records which code paths the compiler takes.
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v7
