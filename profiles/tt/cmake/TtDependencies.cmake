@@ -161,6 +161,9 @@ else()
     if(APPLE)
         list(APPEND _tt_ffmpeg_hints /opt/homebrew/opt/ffmpeg@7 /usr/local/opt/ffmpeg@7 /opt/homebrew /usr/local)
     endif()
+    # The empty normal variable set above would count as a result: find_path (CMP0125) would then skip the search and
+    # leave the include directory empty. Search with only the cache entry in play.
+    unset(TT_FFMPEG_INCLUDE_DIR)
     find_path(TT_FFMPEG_INCLUDE_DIR libavcodec/avcodec.h HINTS ${_tt_ffmpeg_hints} PATH_SUFFIXES include REQUIRED)
     foreach(_lib IN LISTS _tt_ffmpeg_libs)
         find_library(TT_FFMPEG_${_lib} NAMES ${_lib} HINTS ${_tt_ffmpeg_hints} PATH_SUFFIXES lib REQUIRED)
