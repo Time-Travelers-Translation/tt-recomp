@@ -143,8 +143,31 @@ if(TT_HAVE_CORPUS)
                 "$<TARGET_FILE_DIR:TTNative>/FFMPEG-LICENSE.txt")
     endif()
     tt_copy_gpu_runtime(TTNative)
+    # The TTNative.ini next to the executable. config/TTNative.ini is the development configuration (2x internal
+    # rendering, to compare frames with PPSSPP); the setup builds with TT_PLAYER_CONFIG=ON and installs a copy with
+    # the players' defaults: native internal resolution (1x) and the FPS counter shown.
+    option(TT_PLAYER_CONFIG "Ship TTNative.ini with the players' defaults (1x internal resolution, FPS counter on)" OFF)
+    set(TT_CONFIG_SOURCE "${TT_PROFILE_DIR}/config/TTNative.ini")
+    if(TT_PLAYER_CONFIG)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TT_CONFIG_SOURCE}")
+        file(READ "${TT_CONFIG_SOURCE}" tt_config_text)
+        foreach(tt_key IN ITEMS "InternalScale=1" "ShowFPS=true")
+            string(REGEX MATCH "^[^=]+" tt_name "${tt_key}")
+            string(REGEX REPLACE "\n${tt_name}=[^\n]*" "\n${tt_key}" tt_new_text "${tt_config_text}")
+            if(tt_new_text STREQUAL tt_config_text AND NOT tt_config_text MATCHES "\n${tt_key}\n")
+                message(FATAL_ERROR "TT_PLAYER_CONFIG: ${TT_CONFIG_SOURCE} has no ${tt_name}= line")
+            endif()
+            set(tt_config_text "${tt_new_text}")
+        endforeach()
+        string(REPLACE "; Defaults: a 960x544 window (2x PSP) and 2x internal rendering on the GPU GE (Dawn, graphics API Auto),\n; so a frame can be compared with the same moment in PPSSPP (programs/PpssppHarness).\n"
+                       "; Defaults: a 960x544 window (2x PSP), native internal rendering (1x) on the GPU GE (Dawn, graphics API\n; Auto) and the FPS counter shown. F10 changes them and saves the choices here.\n"
+                       tt_config_text "${tt_config_text}")
+        set(TT_CONFIG_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/TTNative.player.ini")
+        file(WRITE "${TT_CONFIG_SOURCE}" "${tt_config_text}")
+        message(STATUS "TT: TTNative.ini with the players' defaults (1x internal resolution, FPS counter on)")
+    endif()
     add_custom_command(TARGET TTNative POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${TT_PROFILE_DIR}/config/TTNative.ini" "$<TARGET_FILE_DIR:TTNative>/TTNative.ini")
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${TT_CONFIG_SOURCE}" "$<TARGET_FILE_DIR:TTNative>/TTNative.ini")
 
 endif()
 

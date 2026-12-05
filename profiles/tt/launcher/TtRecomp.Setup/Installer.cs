@@ -341,6 +341,8 @@ sealed class Build(Layout layout, int jobs)
             "-DFETCHCONTENT_SOURCE_DIR_TT_DAWN=" + Slash(layout.Dawn),
             "-DTT_EBOOT=" + Slash(layout.Eboot),
             "-DTT_ICON0=" + Slash(layout.Icon0),
+            // The installed TTNative.ini: native internal resolution (1x) and the FPS counter shown.
+            "-DTT_PLAYER_CONFIG=ON",
         };
         if (layout.BundledToolchain)
         {

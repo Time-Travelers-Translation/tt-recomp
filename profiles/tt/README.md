@@ -112,7 +112,9 @@ profiles\tt\scripts\play.bat [game_root] [decrypted_elf]
 ```
 
 Defaults: `game_root` = `<workspace>\data\extract`, ELF = `<game_root>\PSP_GAME\SYSDIR\EBOOT.elf`, configuration
-`config\TTNative.ini` (960x544 window, 2x internal resolution, Dawn with graphics API Auto).
+`config\TTNative.ini` (960x544 window, 2x internal resolution, Dawn with graphics API Auto). The installed game gets
+the players' defaults instead: the setup configures with `TT_PLAYER_CONFIG=ON`, which ships a copy with native internal
+resolution (`InternalScale=1`) and the FPS counter shown (`ShowFPS=true`).
 `TTNative <elf> [root]` works directly too; with
 only the ELF, the root is the folder that holds `PSP_GAME`. `tools\prepare_game.ps1` copies a game root (for example to
 `PSP_DATA` beside `TTNative.exe`) and checks the EBOOT's SHA-256.

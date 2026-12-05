@@ -69,7 +69,7 @@ the way step 6 does, for a development game root. `self-test` checks the host an
 ## Installed layout
 
 ```
-<install>/game/TTNative(.exe)         the compiled game, its libraries (Dawn, FFmpeg), TTNative.ini, COPYING.LGPLv3
+<install>/game/TTNative(.exe)         the compiled game, its libraries (Dawn, FFmpeg), TTNative.ini (1x, FPS counter on), COPYING.LGPLv3
 <install>/game/PSP_DATA/PSP_GAME/     the extracted disc (the game root), SYSDIR/EBOOT.elf decrypted, and
     USRDIR/TT1_PSP.CPK/               folders in place of the two CPK archives: the game's files under psp/, and
     INSDIR/TT1MEM.DNS/                _cpk.tsv; the DNS's chapter CPKs are folders psp/cpk/separate/<name>.cpk/
