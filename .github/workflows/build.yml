@@ -78,7 +78,9 @@ jobs:
 
   linux:
     name: Linux (clang)
-    runs-on: ubuntu-22.04
+    # Dawn's webgpu_cpp.h needs clang 16 or newer (C++20 optional typename); Ubuntu 22.04 stops at clang 15. The
+    # players' build uses the bundled clang 22 on 22.04 (toolchain.yml trains it with exactly that build).
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -88,21 +90,21 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-15 lld-15 ninja-build cmake pkg-config \
+          sudo apt-get install -y clang-18 lld-18 ninja-build cmake pkg-config \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
             libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev \
             libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev libwayland-dev libdecor-0-dev
 
       - name: Configure, build and test
         run: |
-          cmake -G Ninja -S . -B out/ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-15 -DCMAKE_CXX_COMPILER=clang++-15 \
-            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld-15 -DPSPRECOMP_PROFILE=tt -DPSPRECOMP_BUILD_TESTS=ON -DPSPRECOMP_BUILD_PROFILE_TESTS=ON
+          cmake -G Ninja -S . -B out/ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld-18 -DPSPRECOMP_PROFILE=tt -DPSPRECOMP_BUILD_TESTS=ON -DPSPRECOMP_BUILD_PROFILE_TESTS=ON
           cmake --build out/ci --parallel "$(nproc)"
           ctest --test-dir out/ci --output-on-failure --no-tests=error
 
       - name: GPL decryption helpers
         run: |
-          cmake -G Ninja -S profiles/tt/launcher/gpl-tools -B out/gpl-tools -DCMAKE_C_COMPILER=clang-15 -DCMAKE_CXX_COMPILER=clang++-15
+          cmake -G Ninja -S profiles/tt/launcher/gpl-tools -B out/gpl-tools -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
           cmake --build out/gpl-tools
 
   macos:
