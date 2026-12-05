@@ -9,6 +9,7 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
 {
     const int Steps = 8;
 
+    bool _unlocked;
     public void Run()
     {
         using (var disc = PspImage.Open(image))
@@ -19,6 +20,7 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
             Log.Open(layout.LogFile);
             Log.File($"install {image} -> {layout.Root}");
             Log.Step(1, Steps, "Checking the disc image");
+            _unlocked = PatchLock.IsUnlocked(layout);
             CheckDisc(disc, files);
             Log.Step(2, Steps, "Unpacking the build tools");
             UnpackPayload();
@@ -52,8 +54,17 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
         Log.Info($"{id} v{version} {title}");
         if (id != Product.DiscId)
             throw new SetupException($"This is {id}, not Time Travelers ({Product.DiscId}).");
+        if (_unlocked) return;
         if (version != Product.DiscVersion)
             throw new SetupException($"This is version {version} of the disc; the recompilation needs {Product.DiscVersion}.");
+        var eboot = files.FirstOrDefault(f => f.Path.Equals(Product.EncryptedEbootPath, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new SetupException($"This image has no {Product.EncryptedEbootPath}.");
+        string hash = disc.Sha256(eboot);
+        if (hash != Product.EncryptedEbootSha256)
+            throw new SetupException(
+                $"This image's {Product.EncryptedEbootPath} is not the one on the {Product.DiscId} v{Product.DiscVersion} disc " +
+                $"(SHA-256 {hash}, expected {Product.EncryptedEbootSha256}). The image was modified, for example by a " +
+                "translation patch; use an unmodified dump of the disc.");
     }
 
     void UnpackPayload()
@@ -90,7 +101,9 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
                 continue;
             }
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            if (File.Exists(target) && new FileInfo(target).Length == entry.Size)
+            // Keep a file from an earlier run only when its bytes are the disc's: a patched image of the same disc has
+            // files of the same size with other content.
+            if (disc.SameAs(entry, target))
             {
                 done += entry.Size;
                 continue;
@@ -110,6 +123,14 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
 
     void DecryptEboot()
     {
+        if (_unlocked)
+        {
+            if (StartsWith(layout.EncryptedEboot, [0x7F, (byte)'E', (byte)'L', (byte)'F']))
+                File.Copy(layout.EncryptedEboot, layout.Eboot, overwrite: true);
+            else
+                Runner.Check("Decrypting EBOOT.BIN", layout.PrxDecrypt, [layout.EncryptedEboot, layout.Eboot]);
+            return;
+        }
         if (File.Exists(layout.Eboot) && Sha256(layout.Eboot) == Product.EbootSha256)
         {
             Log.Info("EBOOT.elf is already decrypted");
@@ -118,11 +139,21 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
         Runner.Check("Decrypting EBOOT.BIN", layout.PrxDecrypt, [layout.EncryptedEboot, layout.Eboot]);
         string hash = Sha256(layout.Eboot);
         if (hash != Product.EbootSha256)
-            throw new SetupException($"The decrypted EBOOT does not match v{Product.DiscVersion} (SHA-256 {hash}).");
+            throw new SetupException($"The decrypted EBOOT does not match v{Product.DiscVersion} " +
+                                     $"(SHA-256 {hash}, expected {Product.EbootSha256}).");
     }
 
     void DecryptInstallArchive()
     {
+        if (_unlocked)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(layout.InstallArchive)!);
+            if (StartsWith(layout.EncryptedInstallArchive, [0, (byte)'P', (byte)'G', (byte)'D']))
+                Runner.Check("Decrypting TT1MEM.DNS", layout.PgdDecrypt, [layout.EncryptedInstallArchive, layout.InstallArchive]);
+            else
+                File.Copy(layout.EncryptedInstallArchive, layout.InstallArchive, overwrite: true);
+            return;
+        }
         if (File.Exists(layout.InstallArchive) && new FileInfo(layout.InstallArchive).Length == Product.InstallArchiveSize
             && Sha256(layout.InstallArchive) == Product.InstallArchiveSha256)
         {
@@ -215,6 +246,13 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
         {
             Log.Info($"Could not remove {directory}: {e.Message}");
         }
+    }
+
+    static bool StartsWith(string path, ReadOnlySpan<byte> magic)
+    {
+        using var stream = File.OpenRead(path);
+        Span<byte> head = stackalloc byte[magic.Length];
+        return stream.Read(head) == magic.Length && head.SequenceEqual(magic);
     }
 
     public static string Sha256(string path)

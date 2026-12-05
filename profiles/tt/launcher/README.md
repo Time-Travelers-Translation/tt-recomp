@@ -27,12 +27,13 @@ bundled.
 **macOS.** `tt-recomp-setup.pkg` installs a setup app that runs the same flow in Terminal; `tt-recomp-setup-macos.run`
 is the same as one shell file. The compiler is the Xcode Command Line Tools' clang (`xcode-select --install`).
 
-The steps of an install; a step whose result is already there (same size or hash) is skipped, so a failed install can
-be run again:
+The steps of an install; a step whose result is already there is skipped, so a failed install can be run again. A
+copied disc file is kept only when its bytes equal the image's, and a decrypted file only when its SHA-256 matches, so
+running the setup again with another image replaces what an earlier run left:
 
 | Step | What | Tool |
 |---|---|---|
-| 1 | Check the image: `PARAM.SFO` `DISC_ID` `NPJH50597`, `DISC_VERSION` 1.04 | setup |
+| 1 | Check the image: `PARAM.SFO` `DISC_ID` `NPJH50597`, `DISC_VERSION` 1.04, and the SHA-256 of the encrypted `SYSDIR/EBOOT.BIN` (`59b1894b…678bce7`), so a patched image (a translation keeps `PARAM.SFO` and the file sizes) is refused here | setup |
 | 2 | Unpack the payload into `<install>/workspace/` | setup (tar + Brotli) |
 | 3 | Extract `PSP_GAME/` into `<install>/game/PSP_DATA/` (ISO9660; CSO v1/v2 and ZSO decompressed) | setup |
 | 4 | Decrypt `SYSDIR/EBOOT.BIN` to `EBOOT.elf`; check its SHA-256 (`384d0903…af62636`) | `psp_prxdec` (GPL-3.0) |
@@ -56,7 +57,7 @@ tt-recomp-setup                                  guided install, or launch when 
 ```
 
 Diagnostics go to stderr; the exit code is 1 on an error, 2 for an unknown command, and 3 for `check-image` on
-another disc. `--jobs` defaults to
+another disc (`RESULT status=wrong-disc`) or a modified image of this one (`RESULT status=modified-image`). `--jobs` defaults to
 the smaller of the CPU count and one compiler per 1.5 GiB of memory. `--verbose` shows the build tools' output, which
 otherwise goes only to `setup.log`. `self-test` checks the host and its payload (no game data needed);
 `test-toolchain` unpacks the payload, configures the source and builds `psp_recomp` with it.

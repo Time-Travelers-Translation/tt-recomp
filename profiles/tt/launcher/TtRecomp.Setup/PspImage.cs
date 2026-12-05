@@ -206,6 +206,35 @@ sealed class PspImage : IDisposable
         }
     }
 
+    // True when the file at path holds exactly the bytes of entry.
+    public bool SameAs(Entry entry, string path)
+    {
+        if (!File.Exists(path) || new FileInfo(path).Length != entry.Size) return false;
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+        var disc = new byte[SectorSize * 256];
+        var local = new byte[disc.Length];
+        long remaining = entry.Size;
+        long sector = entry.Sector;
+        while (remaining > 0)
+        {
+            int sectors = (int)Math.Min(256, (remaining + SectorSize - 1) / SectorSize);
+            ReadSectors(sector, disc.AsSpan(0, sectors * SectorSize));
+            int take = (int)Math.Min(remaining, sectors * SectorSize);
+            file.ReadExactly(local, 0, take);
+            if (!disc.AsSpan(0, take).SequenceEqual(local.AsSpan(0, take))) return false;
+            remaining -= take;
+            sector += sectors;
+        }
+        return true;
+    }
+
+    public string Sha256(Entry entry)
+    {
+        using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        using (var sink = new HashSink(sha)) CopyFile(entry, sink);
+        return Convert.ToHexStringLower(sha.GetHashAndReset());
+    }
+
     public byte[] ReadFile(Entry entry)
     {
         using var memory = new MemoryStream();

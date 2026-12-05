@@ -234,8 +234,15 @@ static class Program
             Console.WriteLine($"sha256={Convert.ToHexStringLower(sha.GetHashAndReset())} {hashed.Path}");
         }
         bool match = sfo.GetValueOrDefault("DISC_ID") == Product.DiscId && sfo.GetValueOrDefault("DISC_VERSION") == Product.DiscVersion;
-        Console.WriteLine(match ? "RESULT status=ok" : "RESULT status=wrong-disc");
-        return match ? 0 : 3;
+        if (!match)
+        {
+            Console.WriteLine("RESULT status=wrong-disc");
+            return 3;
+        }
+        var eboot = files.FirstOrDefault(f => f.Path.Equals(Product.EncryptedEbootPath, StringComparison.OrdinalIgnoreCase));
+        bool unmodified = eboot != null && disc.Sha256(eboot) == Product.EncryptedEbootSha256;
+        Console.WriteLine(unmodified ? "RESULT status=ok" : "RESULT status=modified-image");
+        return unmodified ? 0 : 3;
     }
 
     // CI: the payload's toolchain configures the real source tree the way an install does (without a disc there is no
