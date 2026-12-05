@@ -136,7 +136,8 @@ void validate_tt_game_root(const std::filesystem::path &root) {
     for (const char *relative : required_boot_files) {
         const std::filesystem::path candidate = root / relative;
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(candidate, ec)) {
+        // TT1_PSP.CPK may be the archive file or the folder the setup unpacked it into (host/tt_cpk_folder.hpp).
+        if (!std::filesystem::is_regular_file(candidate, ec) && !std::filesystem::is_directory(candidate, ec)) {
             missing << "\n  - " << relative;
             ++missing_count;
         }

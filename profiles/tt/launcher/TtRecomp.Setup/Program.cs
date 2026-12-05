@@ -22,6 +22,8 @@ static class Program
           launch [--install-dir <dir>]           Start the installed game
           uninstall [--install-dir <dir>] [--yes]  Remove the installation and its shortcuts
           check-image <image> [--sha256 <path>]  Print the disc's id, version and title [and a file's SHA-256]
+          unpack-cpk <archive> <folder>          Unpack a CPK (TT1_PSP.CPK, a decrypted TT1MEM.DNS) into a folder
+                                                 TTNative can use in its place, as the install does
           self-test                   Check the setup binary and its payload (CI)
           test-toolchain <dir>        Unpack the payload into <dir> and build psp_recomp with it (CI)
 
@@ -61,6 +63,8 @@ static class Program
                 case "check-image":
                     return CheckImage(options.Positional(0) ?? throw new SetupException("check-image needs a disc image"),
                                       options.Value("--sha256"));
+                case "unpack-cpk":
+                    return UnpackCpk(Required(options, 0), Required(options, 1));
                 case "self-test":
                     return SelfTest();
                 case "test-toolchain":
@@ -87,6 +91,15 @@ static class Program
             Log.Close();
             return 1;
         }
+    }
+
+    static int UnpackCpk(string archive, string folder)
+    {
+        if (Directory.Exists(folder) || File.Exists(folder))
+            throw new SetupException($"{folder} already exists.");
+        var result = CpkFolder.Extract(archive, folder, Installer.Sha256(archive), text => Log.Progress(text));
+        Log.Info($"{result.Files} files in {result.Archives} archive(s), {result.Bytes / (1024 * 1024)} MiB -> {folder}");
+        return 0;
     }
 
     static string Required(Options options, int index) =>

@@ -117,6 +117,22 @@ Defaults: `game_root` = `<workspace>\data\extract`, ELF = `<game_root>\PSP_GAME\
 only the ELF, the root is the folder that holds `PSP_GAME`. `tools\prepare_game.ps1` copies a game root (for example to
 `PSP_DATA` beside `TTNative.exe`) and checks the EBOOT's SHA-256.
 
+The game reads its data from two CRI CPK archives, `PSP_GAME/USRDIR/TT1_PSP.CPK` and the PGD-encrypted
+`PSP_GAME/INSDIR/TT1MEM.DNS` (vault `entities/formats/cri-cpk`). Either can be the archive file or a folder of the same
+name holding its unpacked files, which is what the setup installs (`tt-recomp-setup unpack-cpk <archive> <folder>`
+makes one for a development root). For a folder, `host/tt_cpk_folder.cpp` builds a CPK image when the game opens the
+archive: header, TOC and (for the chapter CPKs) ETOC tables generated from the files present, in the order and with
+the file IDs of the folder's `_cpk.tsv`, each file 2048-aligned, a read of a file's region a plain read of the loose
+file, and a `<name>.cpk` folder inside served as a nested image. The PGD key ioctl on such a handle just succeeds, and
+`sceIoGetstat` / `sceIoDread` report the folder as a file the size of its image. Movies in a folder are decoded straight
+from the loose `.pmf`. Built for the unchanged folders, the images match the archives: `TT1_PSP.CPK`'s is the
+archive's size and differs only in `fix.xr` (stored decompressed), the header's sums and the 4 unexplained bytes after
+the header packet (written as zero); every one of the 22,887 TOC rows of `TT1MEM.DNS` and its 36 chapter CPKs reads
+back the archive's (decompressed) bytes. A modified file moves the files after it. Each image is built once per run
+(the TOC the game has read must stay valid), so changes apply from the next start.
+`PSPRECOMP_IO_DIAG=1` logs each open of a folder; the first build of an image is logged once
+(`[io] CPK folder ... -> archive image of N bytes`).
+
 The window is titled "Time Travelers: Recompilation". Its icon (and `TTNative.exe`'s on Windows) is the game's own PSP
 icon, `PSP_GAME/ICON0.PNG`, cropped to the logo and squared on white (`host/tt_icon.cpp`). Game artwork is not stored
 in the repository: the build makes `ttnative_game.ico` from `TT_ICON0` (default `<workspace>/data/extract/PSP_GAME/ICON0.PNG`)

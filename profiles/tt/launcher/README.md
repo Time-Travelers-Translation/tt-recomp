@@ -39,9 +39,10 @@ running the setup again with another image replaces what an earlier run left:
 | 3 | Extract `PSP_GAME/` into `<install>/game/PSP_DATA/` (ISO9660; CSO v1/v2 and ZSO decompressed) | setup |
 | 4 | Decrypt `SYSDIR/EBOOT.BIN` to `EBOOT.elf`; check its SHA-256 (`384d0903…af62636`) | `psp_prxdec` (GPL-3.0) |
 | 5 | Decrypt the PGD file `INSDIR/TT1MEM.DNS` into `<install>/game/pgd/`; check size and SHA-256 | `tt_pgd_decrypt` (GPL-3.0) |
-| 6 | Configure (CMake, Ninja, clang, offline) and translate the EBOOT into `profiles/tt/generated/` | `psp_recomp --auto` |
-| 7 | Configure again with the generated code and build `TTNative` | bundled toolchain |
-| 8 | Install `TTNative` and its libraries, copy the setup, write `install-state.json`, add shortcuts, remove the build files | setup |
+| 6 | Unpack the CRI CPK archives `USRDIR/TT1_PSP.CPK` and the decrypted `TT1MEM.DNS` into folders of the same name in `PSP_DATA` (the 36 chapter CPKs inside the DNS become folders too); delete the archive files and `pgd/` | setup (`CpkFolder.cs`) |
+| 7 | Configure (CMake, Ninja, clang, offline) and translate the EBOOT into `profiles/tt/generated/` | `psp_recomp --auto` |
+| 8 | Configure again with the generated code and build `TTNative` | bundled toolchain |
+| 9 | Install `TTNative` and its libraries, copy the setup, write `install-state.json`, add shortcuts, remove the build files | setup |
 
 ## Command line
 
@@ -52,6 +53,7 @@ tt-recomp-setup                                  guided install, or launch when 
   launch [--install-dir <dir>]
   uninstall [--install-dir <dir>] [--yes]
   check-image <image> [--sha256 <path in the image>]
+  unpack-cpk <archive> <folder>
   self-test | test-toolchain <dir>
   pack-payload | append-payload | unpack-payload
   --version | --help
@@ -60,15 +62,17 @@ tt-recomp-setup                                  guided install, or launch when 
 Diagnostics go to stderr; the exit code is 1 on an error, 2 for an unknown command, and 3 for `check-image` on
 another disc (`RESULT status=wrong-disc`) or a modified image of this one (`RESULT status=modified-image`). `--jobs` defaults to
 the smaller of the CPU count and one compiler per 1.5 GiB of memory. `--verbose` shows the build tools' output, which
-otherwise goes only to `setup.log`. `self-test` checks the host and its payload (no game data needed);
+otherwise goes only to `setup.log`. `unpack-cpk` unpacks one CPK (TT1_PSP.CPK or a decrypted TT1MEM.DNS) into a folder
+the way step 6 does, for a development game root. `self-test` checks the host and its payload (no game data needed);
 `test-toolchain` unpacks the payload, configures the source and builds `psp_recomp` with it.
 
 ## Installed layout
 
 ```
 <install>/game/TTNative(.exe)         the compiled game, its libraries (Dawn, FFmpeg), TTNative.ini, COPYING.LGPLv3
-<install>/game/PSP_DATA/PSP_GAME/     the extracted disc (the game root), SYSDIR/EBOOT.elf decrypted
-<install>/game/pgd/PSP_GAME/INSDIR/   the decrypted TT1MEM.DNS
+<install>/game/PSP_DATA/PSP_GAME/     the extracted disc (the game root), SYSDIR/EBOOT.elf decrypted, and
+    USRDIR/TT1_PSP.CPK/               folders in place of the two CPK archives: the game's files under psp/, and
+    INSDIR/TT1MEM.DNS/                _cpk.tsv; the DNS's chapter CPKs are folders psp/cpk/separate/<name>.cpk/
 <install>/game/SAVEDATA/, ms0/        saves and other memory-stick files (TTNative.log beside them)
 <install>/setup/                      the launcher and uninstaller (the setup without its payload), install-state.json
 <install>/setup.log                   the log of the last install
@@ -77,8 +81,18 @@ otherwise goes only to `setup.log`. `self-test` checks the host and its payload 
 
 `workspace/` and `build/` are needed only while setup compiles the game. They are removed once the game is installed
 (`--keep-build-files` keeps them, and `install-state.json` records `KeptBuildFiles`). `TTNative` started with no
-arguments finds `PSP_DATA/PSP_GAME/SYSDIR/EBOOT.elf` and `pgd/` beside itself (`host/tt_bootstrap_paths.cpp`,
-`host/tt_boot_hle.inc`).
+arguments finds `PSP_DATA/PSP_GAME/SYSDIR/EBOOT.elf` beside itself (`host/tt_bootstrap_paths.cpp`).
+
+### Modding the game's files
+
+`TT1_PSP.CPK` (movies, sound, fonts, `fix.xr`; 117 files) and `TT1MEM.DNS` (scripts, text, models, maps and the
+chapter CPKs; 10,863 files in all) are folders after the install. A file in them can be replaced by one of another
+size, and files can be added or removed: when the game opens an archive, `TTNative` builds the CPK header and TOC
+from the folder as it is then and reads every file from disk (`host/tt_cpk_folder.cpp`). CRILAYLA-compressed files
+are stored decompressed. Each folder's `_cpk.tsv` keeps the archive's file IDs and order; files it does not list get
+new IDs. Changes are picked up at the next start of the game. Running the setup again keeps a folder that was unpacked
+from the same disc file (its `_cpk.tsv` records the file's SHA-256) and so keeps the changes in it; a different disc
+image replaces it.
 
 ## Building the installers
 

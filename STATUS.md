@@ -16,7 +16,7 @@ Travelers.
 | M1 | Native build links `TTNative` | `cmake --build --target TTNative` exit 0 | done 2026-12-04 (MSVC); 2026-12-05 (llvm-mingw clang) |
 | M2 | Every import implemented | `config/hle_missing.csv` empty | done 2026-12-04: 205 functions, 23 libraries |
 | M3 | Boots to the title menu without input | run log + GPU frame dumps | done 2026-12-04: WARNING / CAUTION notices, LEVEL5 logo movie, CRIWARE logo, data-install dialog, title |
-| M4 | Disc reads: `TT1_PSP.CPK`, decrypted `TT1MEM.DNS` (PGD) | `[io] PGD ... decrypted copy` log line | done 2026-12-04 |
+| M4 | Disc reads: `TT1_PSP.CPK`, decrypted `TT1MEM.DNS` (PGD); both as unpacked folders | `[io] PGD ... decrypted copy` / `[io] CPK folder ...` log lines | done 2026-12-04; folders 2026-12-05 |
 | M5 | New Game: save written, opening movie with sound | `SAVEDATA/NPJH50597EVENT00/EVENT.BIN`, WAV vs PPSSPP dump | done 2026-12-04 (save write), 2026-12-05 (movie audio matches PPSSPP) |
 | M6 | First story scenes in 3D look like PPSSPP's | frame dumps vs PPSSPP and the software GE | done by 2026-12-05 (depth-clear fix, below) |
 | M7 | Renderer on Dawn (D3D12, Vulkan), SDL3 window / input / audio, F10 settings bar | 31-frame scripted reference run | done 2026-12-05 on Windows: D3D12 31/31 byte-identical, Vulkan 26/31 |
@@ -61,6 +61,16 @@ scenes after it; the reference frames of that run are the renderer's regression 
   New Game → START menu → タイトルに戻る → つづきから → load of slot 01 with the story resuming.
 - CSO v1 and ZSO copies of the ISO give the same `EBOOT.BIN`, `PARAM.SFO` and `TT1MEM.DNS` hashes as the ISO.
 - The workflows have not run on GitHub yet; the Linux and macOS packaging and the slim LLVM exist only as scripts.
+
+- CPK archives as folders (2026-12-05): the setup has a step 6 that unpacks `USRDIR/TT1_PSP.CPK` and the decrypted
+  `TT1MEM.DNS` (its 36 chapter CPKs as folders too) into folders of the same name in `PSP_DATA` and deletes the archive
+  files and `pgd/`; `host/tt_cpk_folder.cpp` serves such a folder to the game as the CPK, built from the files present
+  (profile README "Run"). Install from the ISO: 4:42; unpacking 117 + 10,863 files took under 30 s. The installed
+  `TTNative` (no arguments) boots from the folders. Scripted boot → New Game → story run on folders vs archives (same
+  pad input): 30 of 31 frames byte-identical; the title's fade-in starts one game frame later from the folders
+  (deterministic; vault `entities/formats/cri-cpk`). A replaced loose file of another size is loaded (WARNING screen
+  test). Running the setup again keeps the folders when the disc file is the same. `tt_cpk_folder_tests` covers the
+  image layout; `tt-recomp-setup unpack-cpk` makes the folders for a development root.
 
 ## Known facts and decisions
 

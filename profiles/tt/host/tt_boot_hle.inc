@@ -526,6 +526,10 @@ void install_tt_boot_hle(psprecomp::Runtime &runtime, std::uint32_t user_arena_s
             const auto fd = static_cast<std::int32_t>(ctx.gpr[4]);
             if (hle_trace_enabled())
                 std::cerr << "[io] ioctl fd=" << fd << " cmd=" << psprecomp::hex32(ctx.gpr[5]) << "\n";
+            if (ctx.gpr[5] == 0x04100001u && file_table.cpk_folder_handles.contains(fd)) {
+                set_success(ctx);   // TT1MEM.DNS unpacked by the setup: the folder is already plaintext
+                return;
+            }
             if (ctx.gpr[5] == 0x04100001u) { // PGD key: switch the handle to the plaintext
                 const auto candidate = pgd_candidate_paths.find(fd);
                 const auto file = file_table.files.find(fd);

@@ -41,6 +41,7 @@ endif()
 
 set(TT_HOST_SOURCES
     host/tt_bootstrap_paths.cpp
+    host/tt_cpk_folder.cpp
     host/tt_profile.cpp
     host/framebuffer_capture.cpp
     host/display_window.cpp
@@ -179,6 +180,10 @@ if(PSPRECOMP_BUILD_PROFILE_TESTS)
     target_include_directories(tt_bootstrap_paths_tests PRIVATE host)
     target_link_libraries(tt_bootstrap_paths_tests PRIVATE psprecomp_core)
     add_test(NAME tt_bootstrap_paths_tests COMMAND tt_bootstrap_paths_tests)
+
+    add_executable(tt_cpk_folder_tests tests/tt_cpk_folder_tests.cpp host/tt_cpk_folder.cpp)
+    target_include_directories(tt_cpk_folder_tests PRIVATE host)
+    add_test(NAME tt_cpk_folder_tests COMMAND tt_cpk_folder_tests)
 endif()
 
 # Headless GPU probe: lists the graphics APIs and adapters Dawn finds and draws the GE backend's self-test scenes

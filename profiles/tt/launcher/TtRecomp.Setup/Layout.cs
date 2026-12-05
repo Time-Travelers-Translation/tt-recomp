@@ -6,8 +6,9 @@ namespace TtRecomp.Setup;
 //   workspace/   the unpacked payload (source/, toolchain/, tools/, deps/, gpl-tools/) - removed after the build unless
 //                --keep-build-files
 //   build/       the CMake build directory (removed with the workspace)
-//   game/        TTNative and its libraries, PSP_DATA/ (the player's extracted disc, EBOOT.elf decrypted) and pgd/
-//                (the decrypted TT1MEM.DNS). Everything the game needs at run time.
+//   game/        TTNative and its libraries and PSP_DATA/ (the player's extracted disc, EBOOT.elf decrypted, TT1_PSP.CPK and
+//                TT1MEM.DNS unpacked into folders of the same name). Everything the game needs at run time. pgd/ holds
+//                the decrypted TT1MEM.DNS only while the setup runs.
 //   setup/       a copy of this setup (launch, repair, uninstall) and install-state.json
 //   setup.log    the log of the last install
 sealed class Layout(string installDirectory)
@@ -26,6 +27,9 @@ sealed class Layout(string installDirectory)
     public string EncryptedEboot => Path.Combine(GameData, "PSP_GAME", "SYSDIR", "EBOOT.BIN");
     public string EncryptedInstallArchive => Path.Combine(GameData, "PSP_GAME", "INSDIR", "TT1MEM.DNS");
     public string InstallArchive => Path.Combine(Pgd, "PSP_GAME", "INSDIR", "TT1MEM.DNS");
+    public string DiscArchive => Path.Combine(GameData, "PSP_GAME", "USRDIR", "TT1_PSP.CPK");
+    // Disc files the setup unpacks into folders of the same name (CpkFolder).
+    public static readonly string[] ExtractedArchives = [Product.DiscArchivePath, Product.InstallArchivePath];
     public string Icon0 => Path.Combine(GameData, "PSP_GAME", "ICON0.PNG");
 
     // Payload layout (see the packaging scripts).

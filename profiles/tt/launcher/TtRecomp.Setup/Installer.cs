@@ -3,13 +3,15 @@ using System.Text.Json;
 
 namespace TtRecomp.Setup;
 
-// The install: check the disc, unpack the payload, extract and decrypt the game files, generate the game's C++, build
-// TTNative, put it in place.
+// The install: check the disc, unpack the payload, extract and decrypt the game files, unpack the game's CPK archives
+// into folders, generate the game's C++, build TTNative, put it in place.
 sealed class Installer(Layout layout, string image, InstallOptions options)
 {
-    const int Steps = 8;
+    const int Steps = 9;
 
     bool _unlocked;
+    // SHA-256 of the disc's TT1_PSP.CPK and TT1MEM.DNS, recorded in the folders they are extracted to.
+    readonly Dictionary<string, string> _archiveHashes = new(StringComparer.OrdinalIgnoreCase);
     public void Run()
     {
         using (var disc = PspImage.Open(image))
@@ -31,14 +33,16 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
         DecryptEboot();
         Log.Step(5, Steps, "Decrypting TT1MEM.DNS");
         DecryptInstallArchive();
+        Log.Step(6, Steps, "Unpacking TT1_PSP.CPK and TT1MEM.DNS into folders");
+        ExtractArchives();
         var build = new Build(layout, options.Jobs);
-        Log.Step(6, Steps, "Translating the game's code to C++ (psp_recomp)");
+        Log.Step(7, Steps, "Translating the game's code to C++ (psp_recomp)");
         build.Configure();
         build.Generate();
-        Log.Step(7, Steps, "Compiling and linking TTNative (this takes a while)");
+        Log.Step(8, Steps, "Compiling and linking TTNative (this takes a while)");
         build.Configure();
         build.BuildGame();
-        Log.Step(8, Steps, "Installing");
+        Log.Step(9, Steps, "Installing");
         InstallGame(build);
         Log.Info($"Installed to {layout.Game}");
     }
@@ -101,6 +105,22 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
                 continue;
             }
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            if (Layout.ExtractedArchives.Contains(entry.Path, StringComparer.OrdinalIgnoreCase))
+            {
+                // TT1_PSP.CPK and TT1MEM.DNS become folders of the same name (step 6). A folder from an earlier run is
+                // kept when it was extracted from these bytes; anything else at that path is replaced.
+                string hash = disc.Sha256(entry);
+                _archiveHashes[entry.Path] = hash;
+                if (Directory.Exists(target))
+                {
+                    if (CpkFolder.IsExtractedFrom(target, hash))
+                    {
+                        done += entry.Size;
+                        continue;
+                    }
+                    Directory.Delete(target, recursive: true);
+                }
+            }
             // Keep a file from an earlier run only when its bytes are the disc's: a patched image of the same disc has
             // files of the same size with other content.
             if (disc.SameAs(entry, target))
@@ -145,6 +165,11 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
 
     void DecryptInstallArchive()
     {
+        if (Directory.Exists(layout.EncryptedInstallArchive))
+        {
+            Log.Info("TT1MEM.DNS is already unpacked");
+            return;
+        }
         if (_unlocked)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(layout.InstallArchive)!);
@@ -166,6 +191,36 @@ sealed class Installer(Layout layout, string image, InstallOptions options)
         string hash = Sha256(layout.InstallArchive);
         if (size != Product.InstallArchiveSize || hash != Product.InstallArchiveSha256)
             throw new SetupException($"The decrypted TT1MEM.DNS does not match (size {size}, SHA-256 {hash}).");
+    }
+
+    // TT1_PSP.CPK and the decrypted TT1MEM.DNS (with the chapter CPKs inside it) become folders of the same name in
+    // PSP_DATA, for modding; TTNative serves each folder to the game as the archive. The archive files are removed.
+    void ExtractArchives()
+    {
+        Unpack(layout.DiscArchive, layout.DiscArchive, Product.DiscArchivePath);
+        Unpack(layout.InstallArchive, layout.EncryptedInstallArchive, Product.InstallArchivePath);
+        TryDelete(layout.Pgd);
+    }
+
+    void Unpack(string source, string target, string discPath)
+    {
+        string name = Path.GetFileName(target);
+        if (Directory.Exists(target))
+        {
+            Log.Info($"{name} is already unpacked");
+            return;
+        }
+        if (!_archiveHashes.TryGetValue(discPath, out string? hash))
+            throw new SetupException($"The disc image has no {discPath}.");
+        string partial = target + ".unpacking";
+        if (Directory.Exists(partial)) Directory.Delete(partial, recursive: true);
+        var result = CpkFolder.Extract(source, partial, hash, text => Log.Progress(text));
+        // The folder takes the archive's place: the disc file (encrypted, for TT1MEM.DNS) and the decrypted copy go.
+        File.Delete(target);
+        if (!source.Equals(target, StringComparison.Ordinal)) File.Delete(source);
+        Directory.Move(partial, target);
+        Log.Info($"{name}: {result.Files} files" + (result.Archives > 1 ? $" ({result.Archives - 1} CPKs inside unpacked too)" : "")
+                 + $", {result.Bytes / (1024 * 1024)} MiB");
     }
 
     void InstallGame(Build build)

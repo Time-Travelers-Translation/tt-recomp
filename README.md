@@ -79,8 +79,8 @@ library, and the build never connects to the internet.
 The setup in [`profiles/tt/launcher/`](profiles/tt/launcher/README.md) is the player-facing way in: one file per
 platform (`tt-recomp-setup.exe`, an AppImage, a macOS .pkg) that carries the generator, a portable compiler toolchain
 and two decryption helpers but no game code. Run it, pick your `NPJH50597` disc image, and it checks the image,
-extracts it, decrypts `EBOOT.BIN` and the media-install archive `TT1MEM.DNS`, translates and compiles the game on
-your machine (a one-time wait of a few minutes), installs it with shortcuts, and starts it. Started again (from
+extracts it, decrypts `EBOOT.BIN` and the media-install archive `TT1MEM.DNS`, unpacks the game's CPK archives into
+folders (so the game's files can be modded), translates and compiles the game on your machine (a one-time wait of a few minutes), installs it with shortcuts, and starts it. Started again (from
 `setup\tt-recomp-setup.exe` in the install folder) it launches the game, and a newer setup installs over the old one
 and keeps `TTNative.ini` and the saves.
 
@@ -99,7 +99,9 @@ Studio 2022 / 2026 with the C++ workload. CMake downloads Dawn and SDL3, and FFm
    `../../data/extract/PSP_GAME/SYSDIR/EBOOT.elf`, relative to the repository root (the default of `TT_EBOOT`; pass
    `-DTT_EBOOT=<file>` for another place). `data/` is not part of the repository.
 2. Decrypt `PSP_GAME/INSDIR/TT1MEM.DNS` with `tt_pgd_decrypt` into `pgd/PSP_GAME/INSDIR/` beside `TTNative.exe`, or
-   point `PSPRECOMP_PGD_DIR` at the folder that holds it.
+   point `PSPRECOMP_PGD_DIR` at the folder that holds it. Or, as the setup does, unpack it and `USRDIR/TT1_PSP.CPK`
+   into folders of the same name with `tt-recomp-setup unpack-cpk <archive> <folder>`; `TTNative` serves such a folder
+   to the game as the archive.
 3. Translate and compile:
 
 ```powershell

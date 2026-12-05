@@ -17,6 +17,9 @@ static class Product
     public const string EncryptedEbootSha256 = "59b1894b919d0cc24fd61111aa49b407c539529df5bcd069399584a04678bce7";
     // Decrypted PSP_GAME/SYSDIR/EBOOT.BIN (the PRX smp_rom).
     public const string EbootSha256 = "384d090309e3d58fcd1e56c1333ff19e27d0c02f0d8a990b303b596d0af62636";
+    // The game's CRI CPK archives (vault entities/formats/cri-cpk). The setup unpacks both into folders.
+    public const string DiscArchivePath = "PSP_GAME/USRDIR/TT1_PSP.CPK";
+    public const string InstallArchivePath = "PSP_GAME/INSDIR/TT1MEM.DNS";
     // Decrypted PSP_GAME/INSDIR/TT1MEM.DNS (a CRI CPK).
     public const long InstallArchiveSize = 582_436_942;
     public const string InstallArchiveSha256 = "a24fb3dc648e2e0963c67ccaefba173706f167baf1cf12c23771919326b77748";

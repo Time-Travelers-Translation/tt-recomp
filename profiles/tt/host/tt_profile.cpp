@@ -2,6 +2,7 @@
 #include "audio_output.hpp"
 #include "display_window.hpp"
 #include "tt_media_decoder.hpp"
+#include "tt_cpk_folder.hpp"
 #include "tt_config.hpp"
 #include "framebuffer_capture.hpp"
 #include "ge_renderer.hpp"
@@ -181,6 +182,13 @@ struct VirtualDiscStream {
     bool position_valid{};
 };
 
+// A handle on a CPK archive the setup unpacked into a folder (host/tt_cpk_folder.hpp): the game reads the archive image
+// the host builds from the folder, and every file region is read from the loose file.
+struct CpkFolderHandle {
+    std::shared_ptr<CpkFolder> folder;
+    std::uint64_t position{};
+};
+
 struct FileTable {
     std::int32_t next_fd{3};
     std::uint32_t next_virtual_sector{0x00010000u};
@@ -191,6 +199,7 @@ struct FileTable {
     std::unordered_map<std::string, VirtualDiscFile> virtual_files_by_path;
     std::map<std::uint32_t, std::string> virtual_path_by_sector;
     std::unordered_map<std::string, VirtualDiscStream> virtual_disc_streams;
+    std::unordered_map<std::int32_t, CpkFolderHandle> cpk_folder_handles;
 };
 
 struct ParsedPsmfHeader {
@@ -504,6 +513,43 @@ struct ThreadTable {
 };
 
 FileTable file_table;
+
+// CPK folders opened so far, by folder path. An image is built once per run: the game's CRI binder reads the TOC once
+// and keeps the offsets, so a folder edited while the game runs is picked up at the next start.
+std::map<std::string, std::shared_ptr<CpkFolder>> cpk_folders;
+
+std::shared_ptr<CpkFolder> open_cpk_folder(const std::filesystem::path &folder) {
+    std::error_code error;
+    auto key = std::filesystem::weakly_canonical(folder, error);
+    if (error) key = folder;
+    const std::string name = key.generic_string();
+    if (const auto found = cpk_folders.find(name); found != cpk_folders.end()) return found->second;
+    const auto start = std::chrono::steady_clock::now();
+    std::shared_ptr<CpkFolder> image;
+    try {
+        image = CpkFolder::build(key);
+    } catch (const std::exception &failure) {
+        std::cerr << "[io] CPK folder " << name << " cannot be served: " << failure.what() << "\n";
+        return nullptr;
+    }
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+    std::cerr << "[io] CPK folder " << name << " -> archive image of " << image->size() << " bytes, "
+              << image->toc_rows() << " TOC rows (" << elapsed.count() << " ms)\n";
+    cpk_folders.emplace(name, image);
+    return image;
+}
+
+// sceIoLseek on a CPK folder handle: the new position, or -1 when it would leave [0, size].
+std::int64_t cpk_seek(CpkFolderHandle &handle, std::int64_t offset, std::int32_t whence) {
+    std::int64_t base = 0;
+    if (whence == 1) base = static_cast<std::int64_t>(handle.position);
+    else if (whence == 2) base = static_cast<std::int64_t>(handle.folder->size());
+    else if (whence != 0) return -1;
+    const std::int64_t position = base + offset;
+    if (position < 0 || static_cast<std::uint64_t>(position) > handle.folder->size()) return -1;
+    handle.position = static_cast<std::uint64_t>(position);
+    return position;
+}
 
 std::string normalized_native_path(const std::filesystem::path &path) {
     std::error_code error;
@@ -849,6 +895,24 @@ std::filesystem::path identify_pmf_source(std::span<const std::uint8_t> header, 
         input.read(reinterpret_cast<char *>(candidate.data()), static_cast<std::streamsize>(candidate.size()));
         if (input.gcount() == static_cast<std::streamsize>(candidate.size()) &&
             std::equal(candidate.begin(), candidate.end(), header.begin())) return file.native_path;
+    }
+    // A movie in an unpacked CPK is a loose file: the decoder opens it directly.
+    for (const auto &[name, folder] : cpk_folders) {
+        std::filesystem::path match;
+        folder->for_each_file([&](const CpkFolder::LooseFile &file) {
+            if (!match.empty() || file.size != expected_size) return;
+            std::string extension = file.native.extension().string();
+            std::transform(extension.begin(), extension.end(), extension.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+            if (extension != ".PMF") return;
+            std::array<std::uint8_t, 2048> candidate{};
+            std::ifstream input(file.native, std::ios::binary);
+            input.read(reinterpret_cast<char *>(candidate.data()), static_cast<std::streamsize>(candidate.size()));
+            if (input.gcount() == static_cast<std::streamsize>(candidate.size()) &&
+                std::equal(candidate.begin(), candidate.end(), header.begin()))
+                match = file.native;
+        });
+        if (!match.empty()) return match;
     }
     return extract_embedded_media(header, expected_size, ".pmf");
 }
@@ -9274,10 +9338,15 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
             }
             const auto &entry = it->second.entries[it->second.index++];
             rt.memory().zero(dirent, 0x160u);
-            const bool is_directory = entry.is_directory();
+            // An unpacked CPK is listed as the archive file it stands for.
+            const auto cpk_folder = is_cpk_folder(entry.path()) ? open_cpk_folder(entry.path()) : nullptr;
+            const bool is_directory = entry.is_directory() && cpk_folder == nullptr;
             const std::uint32_t mode = is_directory ? 0x1000u : 0x2000u;
             rt.memory().store32(dirent, mode);
-            if (!is_directory) {
+            if (cpk_folder != nullptr) {
+                rt.memory().store32(dirent + 8u, static_cast<std::uint32_t>(cpk_folder->size()));
+                rt.memory().store32(dirent + 12u, static_cast<std::uint32_t>(cpk_folder->size() >> 32u));
+            } else if (!is_directory) {
                 if (const auto *disc_file = register_virtual_disc_file(entry.path())) {
                     rt.memory().store32(dirent + 8u, static_cast<std::uint32_t>(disc_file->size));
                     rt.memory().store32(dirent + 12u, static_cast<std::uint32_t>(disc_file->size >> 32u));
@@ -9452,8 +9521,10 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
             }
             std::error_code error;
             const auto native = guest_native_path(rt, path);
-            const bool directory = std::filesystem::is_directory(native, error);
-            const bool regular = std::filesystem::is_regular_file(native, error);
+            // An unpacked CPK stands for the archive file: a regular file the size of its image.
+            const auto cpk_folder = is_cpk_folder(native) ? open_cpk_folder(native) : nullptr;
+            const bool directory = std::filesystem::is_directory(native, error) && cpk_folder == nullptr;
+            const bool regular = std::filesystem::is_regular_file(native, error) || cpk_folder != nullptr;
             if (!directory && !regular) {
                 ctx.set_gpr(2, 0x80010002u); // ENOENT
                 return;
@@ -9464,8 +9535,8 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
             rt.memory().store32(stat_address + 0x00u, (directory ? 0x1000u : 0x2000u) | 0x01FFu);
             // FIO_SO_IFDIR/FIO_SO_IFREG.
             rt.memory().store32(stat_address + 0x04u, directory ? 0x0010u : 0x0020u);
-            const std::uint64_t size = regular
-                ? static_cast<std::uint64_t>(std::filesystem::file_size(native, error)) : 0u;
+            const std::uint64_t size = cpk_folder != nullptr ? cpk_folder->size()
+                : regular ? static_cast<std::uint64_t>(std::filesystem::file_size(native, error)) : 0u;
             rt.memory().store32(stat_address + 0x08u, static_cast<std::uint32_t>(size));
             rt.memory().store32(stat_address + 0x0Cu, static_cast<std::uint32_t>(size >> 32u));
             // The three ScePspDateTime stamps at 0x10, 0x20 and 0x30. The saved
@@ -9560,6 +9631,22 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
                     }
                 }
             }
+            // TT1_PSP.CPK and TT1MEM.DNS as the setup leaves them: folders of the same name. The game gets the CPK image
+            // built from the folder (read-only, like the disc).
+            if (is_cpk_folder(native)) {
+                auto folder = (flags & 0x0002u) == 0u ? open_cpk_folder(native) : nullptr;
+                if (folder == nullptr) {
+                    ctx.set_gpr(2, 0x80010002u);
+                    return;
+                }
+                const auto fd = file_table.next_fd++;
+                file_table.cpk_folder_handles.emplace(fd, CpkFolderHandle{std::move(folder), 0u});
+                if (file_object_diag || std::getenv("PSPRECOMP_IO_DIAG") != nullptr)
+                    std::cerr << "[io] open CPK folder fd=" << fd << " psp=\"" << path << "\" native=\""
+                              << native.string() << "\"\n";
+                ctx.set_gpr(2, static_cast<std::uint32_t>(fd));
+                return;
+            }
             if ((flags & 0x0001u) != 0u) mode |= std::ios::in;
             if ((flags & 0x0002u) != 0u) mode |= std::ios::out;
             // PSP_O_CREAT 0x0200, PSP_O_TRUNC 0x0400, PSP_O_APPEND 0x0100. std::fstream opens for output only an
@@ -9610,6 +9697,17 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
                 (static_cast<std::uint64_t>(ctx.gpr[7]) << 32u);
             const auto offset = static_cast<std::int64_t>(raw_offset);
             const auto whence = static_cast<std::int32_t>(ctx.gpr[8]);
+            if (auto cpk = file_table.cpk_folder_handles.find(fd); cpk != file_table.cpk_folder_handles.end()) {
+                const std::int64_t position = cpk_seek(cpk->second, offset, whence);
+                if (position < 0) {
+                    ctx.set_gpr(2, 0x80010016u);
+                    ctx.set_gpr(3, 0xFFFFFFFFu);
+                    return;
+                }
+                ctx.set_gpr(2, static_cast<std::uint32_t>(position));
+                ctx.set_gpr(3, static_cast<std::uint32_t>(static_cast<std::uint64_t>(position) >> 32u));
+                return;
+            }
             if (auto virtual_handle = file_table.virtual_disc_handles.find(fd);
                 virtual_handle != file_table.virtual_disc_handles.end()) {
                 std::int64_t base = 0;
@@ -9673,6 +9771,11 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
             const auto fd = static_cast<std::int32_t>(ctx.gpr[4]);
             const auto offset = static_cast<std::int32_t>(ctx.gpr[5]);
             const auto whence = static_cast<std::int32_t>(ctx.gpr[6]);
+            if (auto cpk = file_table.cpk_folder_handles.find(fd); cpk != file_table.cpk_folder_handles.end()) {
+                const std::int64_t position = cpk_seek(cpk->second, offset, whence);
+                ctx.set_gpr(2, position < 0 || position > 0x7FFFFFFFll ? 0x80010016u : static_cast<std::uint32_t>(position));
+                return;
+            }
             if (auto virtual_handle = file_table.virtual_disc_handles.find(fd);
                 virtual_handle != file_table.virtual_disc_handles.end()) {
                 std::int64_t base = 0;
@@ -9716,7 +9819,8 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
             const auto fd = static_cast<std::int32_t>(ctx.gpr[4]);
             const bool closed = file_table.files.erase(fd) == 1u ||
                 file_table.synthetic_empty_files.erase(fd) == 1u ||
-                file_table.virtual_disc_handles.erase(fd) == 1u;
+                file_table.virtual_disc_handles.erase(fd) == 1u ||
+                file_table.cpk_folder_handles.erase(fd) == 1u;
             if (std::getenv("PSPRECOMP_FILE_OBJECT_DIAG") != nullptr)
                 std::cerr << "[fileobj-hle] close fd=" << fd << " closed=" << closed << "\n";
             ctx.set_gpr(2, closed ? 0u : 0x80010009u);
@@ -9727,6 +9831,23 @@ void install_profile(psprecomp::Runtime &runtime, std::uint32_t user_arena_start
             const auto fd = static_cast<std::int32_t>(ctx.gpr[4]);
             const std::uint32_t dst = ctx.gpr[5];
             const std::uint32_t size = ctx.gpr[6];
+            if (auto cpk = file_table.cpk_folder_handles.find(fd); cpk != file_table.cpk_folder_handles.end()) {
+                std::uint8_t *guest_destination =
+                    rt.memory().contains(dst, size) ? rt.memory().raw_pointer(dst, size) : nullptr;
+                if (guest_destination == nullptr) {
+                    ctx.set_gpr(2, 0x80010009u);
+                    return;
+                }
+                const bool time_io = frame_time_diag_enabled();
+                const auto io_entry = time_io ? std::chrono::steady_clock::now()
+                                              : std::chrono::steady_clock::time_point{};
+                const std::size_t read = cpk->second.folder->read(
+                    cpk->second.position, std::span<std::uint8_t>(guest_destination, static_cast<std::size_t>(size)));
+                cpk->second.position += read;
+                if (time_io) io_host_time_this_vblank += std::chrono::steady_clock::now() - io_entry;
+                ctx.set_gpr(2, static_cast<std::uint32_t>(read));
+                return;
+            }
             if (auto virtual_handle = file_table.virtual_disc_handles.find(fd);
                 virtual_handle != file_table.virtual_disc_handles.end()) {
                 if (!rt.memory().contains(dst, size)) {
