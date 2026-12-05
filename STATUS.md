@@ -55,6 +55,10 @@ scenes after it; the reference frames of that run are the renderer's regression 
   and install; extraction and decryption took under half a minute. The installed `TTNative.exe`, started without
   arguments, rendered the scripted boot → New Game → story run with 31 of 31 frames byte-identical to the MSVC D3D12
   reference, reading `TT1MEM.DNS` from `game/pgd/`.
+- Rebuilt 2026-12-05 evening with the savedata fix (FILES / GETSIZE): `out/dist/tt-recomp-setup.exe` 0.9.0
+  (114.6 MiB; setup host from the current launcher source, payload source restaged, the rest of the payload unchanged)
+  passed `self-test`, installed from the ISO in 3:58, and the installed `TTNative` (no arguments) went through
+  New Game → START menu → タイトルに戻る → つづきから → load of slot 01 with the story resuming.
 - CSO v1 and ZSO copies of the ISO give the same `EBOOT.BIN`, `PARAM.SFO` and `TT1MEM.DNS` hashes as the ISO.
 - The workflows have not run on GitHub yet; the Linux and macOS packaging and the slim LLVM exist only as scripts.
 
@@ -144,6 +148,18 @@ scenes after it; the reference frames of that run are the renderer's regression 
   menu buttons' glow, the story text window). A blend mode without a DX12 variant is drawn opaque, now counted
   (`unsupported_blend`) and logged once per mode (`[dx12 ge] blend mode drawn opaque ...`); none occur up to the first
   story scene.
+- Saves not recognized (fixed 2026-12-05): the game writes its saves, but finds out whether one exists only through
+  savedata mode 12 (FILES): it reads a save only when FILES lists exactly one secure entry, and takes the read size
+  from that entry's `st_size` (`lxpCUtilitySavedata`, EBOOT `0x0883ABF8`; the vault's save-data page has the request
+  table). The HLE answered FILES with success and an empty list, so `SYSTEM.BIN` and `EVENT.BIN` were never read back:
+  the title offered no つづきから, slot 01 showed NO DATA, and a New Game overwrote the old save. FILES now lists the
+  folder's data files (secure entries when the request carries a key, which every Time Travelers request does) and
+  answers a missing folder with `0x80110327` (RW_NO_DATA). GETSIZE (mode 22) fills sizeInfo with
+  neededKB / overwriteKB as the space still *missing* (0 = fits); reporting the save's size there made
+  `tt1CEnv::WriteSaveData` show its "not enough space" message and the mode-7 delete dialog before every save. Now:
+  boot reads `SYSTEM.BIN`, the title shows はじめから / つづきから / データインストール, つづきから loads `EVENT00`, and
+  New Game / autosave run FILES → GETSIZE → MAKEDATASECURE (13) or WRITEDATASECURE (17) with no dialog.
+  `PSPRECOMP_SAVEDATA_DIAG=1` prints every request and its result; `tt_profile_tests` covers the sequence.
 - Movie skip for tests (`PSPRECOMP_SKIP_MOVIES=1`): every movie stops after its 15th video frame (the AU calls report
   no more data and the ring buffer is drained, so Sofdec reaches play end on its own). The opening's event script
   does not wait on the movie but on its own clock (float seconds at `+0x1C` of the event-script controller that

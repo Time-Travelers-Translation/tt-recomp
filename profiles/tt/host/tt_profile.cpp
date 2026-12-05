@@ -20,6 +20,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <ctime>
 #include <iostream>
 #include <cstdint>
 #include <fstream>
@@ -2454,6 +2455,168 @@ std::uint32_t query_savedata_sizes(psprecomp::Runtime &runtime, std::uint32_t pa
     return 0u;
 }
 
+constexpr std::uint32_t kSavedataKeyOffset = 0x5DCu;
+constexpr std::uint32_t kSavedataErrorRwNoData = 0x80110327u;
+
+bool savedata_request_has_key(const psprecomp::GuestMemory &memory, std::uint32_t parameter_address) {
+    for (std::uint32_t index = 0u; index < 16u; ++index)
+        if (memory.load8(parameter_address + kSavedataKeyOffset + index) != 0u) return true;
+    return false;
+}
+
+bool is_savedata_system_file(const std::string &name) {
+    std::string upper = name;
+    std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return upper == "PARAM.SFO" || upper == "ICON0.PNG" || upper == "ICON1.PMF" || upper == "ICON1.PNG" ||
+           upper == "PIC1.PNG" || upper == "SND0.AT3";
+}
+
+struct SavedataFileEntry {
+    std::string name;
+    std::uint64_t size{};
+    std::tm time{};
+};
+
+// The files of one save folder, split into system files (PARAM.SFO, icons, ...) and data files. The host writes
+// data files in the clear and keeps no PARAM.SFO, so there is no on-disk record of which ones the game wrote through
+// a secure mode: a request that carries a key (param +0x5DC) sees the data files as secure entries, one without a key
+// as normal entries. Time Travelers keys every FILES / GETSIZE request.
+void collect_savedata_files(const std::filesystem::path &directory, std::vector<SavedataFileEntry> &data_files,
+                            std::vector<SavedataFileEntry> &system_files) {
+    std::error_code error;
+    for (const auto &entry : std::filesystem::directory_iterator(directory, error)) {
+        if (!entry.is_regular_file(error)) continue;
+        SavedataFileEntry file;
+        file.name = entry.path().filename().string();
+        file.size = entry.file_size(error);
+        const auto written = entry.last_write_time(error);
+        if (!error) {
+            // file_clock -> system_clock without clock_cast, which libc++ (llvm-mingw) lacks.
+            const auto system_time = std::chrono::system_clock::now() + std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                written - std::filesystem::file_time_type::clock::now());
+            const std::time_t seconds = std::chrono::system_clock::to_time_t(system_time);
+#if defined(_WIN32)
+            localtime_s(&file.time, &seconds);
+#else
+            localtime_r(&seconds, &file.time);
+#endif
+        }
+        (is_savedata_system_file(file.name) ? system_files : data_files).push_back(std::move(file));
+    }
+    const auto by_name = [](const SavedataFileEntry &a, const SavedataFileEntry &b) { return a.name < b.name; };
+    std::sort(data_files.begin(), data_files.end(), by_name);
+    std::sort(system_files.begin(), system_files.end(), by_name);
+}
+
+void write_psp_date_time(psprecomp::GuestMemory &memory, std::uint32_t address, const std::tm &time) {
+    memory.store16(address + 0u, static_cast<std::uint16_t>(time.tm_year + 1900));
+    memory.store16(address + 2u, static_cast<std::uint16_t>(time.tm_mon + 1));
+    memory.store16(address + 4u, static_cast<std::uint16_t>(time.tm_mday));
+    memory.store16(address + 6u, static_cast<std::uint16_t>(time.tm_hour));
+    memory.store16(address + 8u, static_cast<std::uint16_t>(time.tm_min));
+    memory.store16(address + 10u, static_cast<std::uint16_t>(time.tm_sec));
+    memory.store32(address + 12u, 0u);
+}
+
+// SceUtilitySavedataFileListInfo at param +0x5F8: max counts (secure, normal, system), result counts, then the three
+// entry arrays. Each entry is 80 bytes: st_mode, a reserved word, st_size (u64), ctime / atime / mtime, name[16].
+std::uint32_t list_savedata_files(psprecomp::Runtime &runtime, std::uint32_t parameter_address) {
+    auto &memory = runtime.memory();
+    const std::uint32_t info = memory.load32(parameter_address + kSavedataFileListOffset);
+    if (info == 0u || !memory.contains(info, 36u)) return 0x80110328u;
+    const auto directory = savedata_directory(runtime, parameter_address);
+    for (std::uint32_t word = 3u; word < 6u; ++word) memory.store32(info + word * 4u, 0u);
+    if (!std::filesystem::is_directory(directory)) return kSavedataErrorRwNoData;
+
+    std::vector<SavedataFileEntry> data_files;
+    std::vector<SavedataFileEntry> system_files;
+    collect_savedata_files(directory, data_files, system_files);
+    const bool secure = savedata_request_has_key(memory, parameter_address);
+    const std::vector<SavedataFileEntry> empty;
+    const std::array<const std::vector<SavedataFileEntry> *, 3> lists{
+        secure ? &data_files : &empty, secure ? &empty : &data_files, &system_files};
+    for (std::uint32_t list = 0u; list < 3u; ++list) {
+        const std::uint32_t max_count = memory.load32(info + list * 4u);
+        const std::uint32_t entries = memory.load32(info + 24u + list * 4u);
+        const std::size_t count = entries == 0u ? 0u : std::min<std::size_t>(lists[list]->size(), max_count);
+        if (count != 0u && !memory.contains(entries, count * 80u)) return 0x80110328u;
+        for (std::size_t index = 0u; index < count; ++index) {
+            const SavedataFileEntry &file = (*lists[list])[index];
+            const std::uint32_t entry = entries + static_cast<std::uint32_t>(index * 80u);
+            memory.zero(entry, 80u);
+            memory.store32(entry + 0u, 0x21FFu);
+            memory.store32(entry + 8u, static_cast<std::uint32_t>(file.size));
+            memory.store32(entry + 12u, static_cast<std::uint32_t>(file.size >> 32u));
+            for (std::uint32_t stamp = 0u; stamp < 3u; ++stamp) write_psp_date_time(memory, entry + 16u + stamp * 16u, file.time);
+            std::vector<std::uint8_t> name(file.name.begin(), file.name.end());
+            if (name.size() > 15u) name.resize(15u);
+            name.push_back(0u);
+            memory.copy_in(entry + 64u, name);
+        }
+        memory.store32(info + 12u + list * 4u, static_cast<std::uint32_t>(count));
+    }
+    return 0u;
+}
+
+// GETSIZE: SceUtilitySavedataSizeInfo at param +0x5FC lists the files the game is about to write (secure / normal
+// counts and 24-byte { u64 size; char name[16]; } entries) and is answered with the memory stick's sector size and
+// free space, and with the space still MISSING for a new save (neededKB +0x24) and for an overwrite (overwriteKB
+// +0x30): 0 means it fits. Time Travelers' writer (tt1CEnv::WriteSaveData 0x0887D9D4, request 0x0883AD0C) shows its
+// "not enough space" message and the mode-7 delete dialog whenever the field it picks is non-zero, and its other
+// save routine (0x0883BB30, which sets only utilityData +0x5D8) writes only after a result of 0. So the result is 0
+// for a new folder too, and a NULL sizeInfo is allowed.
+std::uint32_t query_savedata_write_size(psprecomp::Runtime &runtime, std::uint32_t parameter_address) {
+    auto &memory = runtime.memory();
+    constexpr std::uint32_t sector_size = 32u * 1024u;
+    const auto root = savedata_root(runtime);
+    std::error_code error;
+    std::filesystem::create_directories(root, error);
+    const auto space = std::filesystem::space(root, error);
+    const std::uint64_t available = error ? 512ull * 1024ull * 1024ull : space.available;
+    const auto directory = savedata_directory(runtime, parameter_address);
+    const std::uint64_t existing_bytes = directory_size_bytes(directory);
+
+    const std::uint32_t used_info = memory.load32(parameter_address + 0x5D8u);
+    if (used_info != 0u) {
+        if (!memory.contains(used_info, 28u)) return 0x80110328u;
+        write_used_data_info(memory, used_info, existing_bytes, sector_size);
+    }
+
+    const std::uint32_t info = memory.load32(parameter_address + kSavedataSizeInfoOffset);
+    if (info == 0u) return 0u;
+    if (!memory.contains(info, 60u)) return 0x80110328u;
+    std::uint64_t needed_sectors = 1u; // the folder and its PARAM.SFO
+    for (std::uint32_t list = 0u; list < 2u; ++list) {
+        const std::uint32_t count = memory.load32(info + list * 4u);
+        const std::uint32_t entries = memory.load32(info + 8u + list * 4u);
+        if (count == 0u || entries == 0u) continue;
+        if (!memory.contains(entries, static_cast<std::size_t>(count) * 24u)) return 0x80110328u;
+        for (std::uint32_t index = 0u; index < count; ++index) {
+            const std::uint64_t size = memory.load32(entries + index * 24u) |
+                                       (static_cast<std::uint64_t>(memory.load32(entries + index * 24u + 4u)) << 32u);
+            needed_sectors += (size + sector_size - 1u) / sector_size;
+        }
+    }
+    const std::uint64_t existing_sectors = (existing_bytes + sector_size - 1u) / sector_size;
+    const std::uint64_t free_sectors = available / sector_size;
+    const std::uint64_t free_kb = available / 1024u;
+    const auto missing_kb = [&](std::uint64_t reusable_sectors) -> std::uint64_t {
+        const std::uint64_t usable = free_sectors + reusable_sectors;
+        return needed_sectors > usable ? (needed_sectors - usable) * (sector_size / 1024u) : 0u;
+    };
+    const std::uint64_t needed_kb = missing_kb(0u);
+    const std::uint64_t overwrite_kb = missing_kb(existing_sectors);
+    memory.store32(info + 16u, sector_size);
+    memory.store32(info + 20u, static_cast<std::uint32_t>(std::min<std::uint64_t>(free_sectors, 0xFFFFFFFFull)));
+    memory.store32(info + 24u, static_cast<std::uint32_t>(std::min<std::uint64_t>(free_kb, 0xFFFFFFFFull)));
+    write_small_size_string(memory, info + 28u, free_kb);
+    memory.store32(info + 36u, static_cast<std::uint32_t>(needed_kb));
+    write_small_size_string(memory, info + 40u, needed_kb);
+    memory.store32(info + 48u, static_cast<std::uint32_t>(overwrite_kb));
+    write_small_size_string(memory, info + 52u, overwrite_kb);
+    return 0u;
+}
+
 std::uint32_t execute_savedata_operation(psprecomp::Runtime &runtime, std::uint32_t parameter_address) {
     const std::uint32_t mode = runtime.memory().load32(parameter_address + kSavedataModeOffset);
     const std::string file_name_value = safe_savedata_component(read_fixed_string(
@@ -2491,9 +2654,10 @@ std::uint32_t execute_savedata_operation(psprecomp::Runtime &runtime, std::uint3
         return std::filesystem::remove(data_path) ? 0u : 0x80110329u;
     case 8u:  // SIZES
         return query_savedata_sizes(runtime, parameter_address);
-    case 12u: // FILES
+    case 12u: // FILES: Time Travelers loads a save only when this lists its data file (secure entry, st_size)
+        return list_savedata_files(runtime, parameter_address);
     case 22u: // GETSIZE
-        return 0u;
+        return query_savedata_write_size(runtime, parameter_address);
     default:
         return 0x80110300u;
     }
@@ -10511,6 +10675,85 @@ bool run_profile_self_tests(std::string &error) {
             require(sas_context.gpr[2] == 0u && raw_dry_nonzero && raw_send_nonzero,
                     "SAS raw-mode did not expose dry/effect planes");
 
+        }
+
+        {
+            // Savedata as Time Travelers drives it (lxpCUtilitySavedata, EBOOT 0x0883abf8 / 0x0883af50): a keyed
+            // FILES request must list the data file as the one secure entry with its size, or the game never
+            // issues the READDATASECURE and treats the slot as empty; a missing folder is RW_NO_DATA.
+            psprecomp::Runtime save_runtime;
+            const auto root = std::filesystem::temp_directory_path() / "tt_profile_savedata_selftest";
+            std::filesystem::remove_all(root);
+            save_runtime.set_game_root(root);
+            auto &memory = save_runtime.memory();
+            constexpr std::uint32_t param = 0x08900000u;
+            constexpr std::uint32_t file_list = param + 0x600u;
+            constexpr std::uint32_t entries = param + 0x700u;
+            constexpr std::uint32_t data = param + 0x900u;
+            const auto request = [&](std::uint32_t mode, const char *save) {
+                memory.zero(param, 0x600u);
+                memory.store32(param, 0x600u);
+                memory.store32(param + kSavedataModeOffset, mode);
+                const auto put = [&](std::uint32_t address, std::string_view text) {
+                    memory.copy_in(address, std::span<const std::uint8_t>(
+                        reinterpret_cast<const std::uint8_t *>(text.data()), text.size()));
+                };
+                put(param + kSavedataGameNameOffset, "TTSELFTEST");
+                put(param + kSavedataSaveNameOffset, save);
+                put(param + kSavedataFileNameOffset, "EVENT.BIN");
+                for (std::uint32_t index = 0u; index < 16u; ++index)
+                    memory.store8(param + kSavedataKeyOffset + index, static_cast<std::uint8_t>(0x10u + index));
+            };
+            const auto files = [&](const char *save) {
+                request(12u, save);
+                memory.zero(file_list, 36u);
+                memory.store32(file_list + 0u, 4u);
+                memory.store32(file_list + 24u, entries);
+                memory.store32(param + kSavedataFileListOffset, file_list);
+                return execute_savedata_operation(save_runtime, param);
+            };
+            require(files("EVENT00") == kSavedataErrorRwNoData, "savedata FILES on a missing folder is not RW_NO_DATA");
+            require(memory.load32(file_list + 12u) == 0u, "savedata FILES listed a file in a missing folder");
+
+            request(13u, "EVENT00");
+            for (std::uint32_t index = 0u; index < 100u; ++index) memory.store8(data + index, static_cast<std::uint8_t>(index * 7u));
+            memory.store32(param + kSavedataDataBufferOffset, data);
+            memory.store32(param + kSavedataDataBufferSizeOffset, 100u);
+            memory.store32(param + kSavedataDataSizeOffset, 100u);
+            require(execute_savedata_operation(save_runtime, param) == 0u, "savedata MAKEDATASECURE failed");
+
+            require(files("EVENT00") == 0u, "savedata FILES failed on a written save");
+            require(memory.load32(file_list + 12u) == 1u, "savedata FILES did not report exactly one secure entry");
+            require(memory.load32(file_list + 16u) == 0u && memory.load32(file_list + 20u) == 0u,
+                    "savedata FILES reported normal or system entries the game did not ask for");
+            require(memory.load32(entries + 8u) == 100u, "savedata FILES reported the wrong st_size");
+            require(read_fixed_string(memory, entries + 64u, 16u) == "EVENT.BIN", "savedata FILES reported the wrong name");
+
+            request(15u, "EVENT00");
+            memory.zero(data, 100u);
+            memory.store32(param + kSavedataDataBufferOffset, data);
+            memory.store32(param + kSavedataDataBufferSizeOffset, 100u);
+            memory.store32(param + kSavedataDataSizeOffset, 100u);
+            require(execute_savedata_operation(save_runtime, param) == 0u, "savedata READDATASECURE failed");
+            require(memory.load8(data + 99u) == static_cast<std::uint8_t>(99u * 7u), "savedata READDATASECURE returned other bytes");
+
+            request(22u, "EVENT01");
+            memory.store32(param + kSavedataSizeInfoOffset, file_list);
+            memory.zero(file_list, 60u);
+            memory.store32(file_list + 0u, 1u);
+            memory.store32(file_list + 8u, entries);
+            memory.zero(entries, 24u);
+            memory.store32(entries, 33315u);
+            require(execute_savedata_operation(save_runtime, param) == 0u, "savedata GETSIZE on a new folder failed");
+            require(memory.load32(file_list + 16u) == 0x8000u && memory.load32(file_list + 24u) != 0u,
+                    "savedata GETSIZE did not report the sector size and free space");
+            require(memory.load32(file_list + 36u) == 0u && memory.load32(file_list + 48u) == 0u,
+                    "savedata GETSIZE reported missing space for a save that fits (the game then asks to delete data)");
+            memory.store32(param + kSavedataSizeInfoOffset, 0u);
+            require(execute_savedata_operation(save_runtime, param) == 0u, "savedata GETSIZE without sizeInfo failed");
+
+            std::filesystem::remove_all(savedata_root(save_runtime) / "TTSELFTESTEVENT00");
+            std::filesystem::remove_all(root);
         }
 
         reset();
